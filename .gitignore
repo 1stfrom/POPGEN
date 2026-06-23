@@ -1,0 +1,13 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Generated selection-scan outputs
+selection_scan_run/
+slurm-log/
+*.preflight_checkpoints.tsv
+*.selection_scan_checkpoints.tsv
+*.vcf.samples.txt

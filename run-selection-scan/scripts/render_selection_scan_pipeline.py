@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""Render editable selection-scan pipeline templates."""
+
+from __future__ import annotations
+
+import argparse
+import math
+import shutil
+import stat
+from pathlib import Path
+from textwrap import dedent
+
+
+def positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be > 0")
+    return parsed
+
+
+def nonnegative_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
+    return parsed
+
+
+def vcftools_flag(vcf: str) -> str:
+    return "--gzvcf" if vcf.endswith(".vcf.gz") else "--vcf"
+
+
+def round_up(value: int | float, quantum: int) -> int:
+    return int(math.ceil(float(value) / quantum) * quantum)
+
+
+def resolve_windowing(args: argparse.Namespace) -> None:
+    if args.auto_window:
+        if args.ld_decay_bp is None:
+            raise SystemExit("--auto-window requires --ld-decay-bp")
+        args.window = round_up(max(args.min_window, args.ld_decay_bp * args.ld_window_factor), args.round_window_to)
+        if args.step is None:
+            args.step = round_up(max(args.min_step, args.window * args.step_fraction), args.round_window_to)
+        args.window_note = (
+            f"auto from LD decay {args.ld_decay_bp} bp: "
+            f"window=max({args.min_window}, decay*{args.ld_window_factor}), step={args.step}"
+        )
+    else:
+        args.window = args.window or 25000
+        args.step = args.step or 5000
+        args.window_note = "manual/default windowing"
+
+    if args.xpclr_chunk_overlap is None:
+        args.xpclr_chunk_overlap = args.window
+    if args.xpclr_chunk_size and args.xpclr_chunk_overlap >= args.xpclr_chunk_size:
+        raise SystemExit("--xpclr-chunk-overlap must be smaller than --xpclr-chunk-size")
+
+
+def write_executable(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def normalize_region_fields(parts: list[str]) -> tuple[str, str, str]:
+    chrom = parts[0]
+    start = parts[1] if len(parts) > 1 else "NA"
+    stop = parts[2] if len(parts) > 2 else "NA"
+    return chrom, start, stop
+
+
+def build_regions(args: argparse.Namespace, outdir: Path) -> tuple[Path, int]:
+    region_path = outdir / "xpclr_regions.tsv"
+    regions: list[tuple[str, str, str]] = []
+
+    if args.regions_file:
+        source = Path(args.regions_file)
+        if not source.exists():
+            raise SystemExit(f"regions file not found: {source}")
+        for line in source.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            parts = stripped.split()
+            if parts[0].lower() in {"chr", "chrom", "chromosome"}:
+                continue
+            regions.append(normalize_region_fields(parts))
+    elif args.start and args.stop:
+        start = int(args.start)
+        stop = int(args.stop)
+        if stop < start:
+            raise SystemExit("--stop must be >= --start")
+        if args.xpclr_chunk_size:
+            current = start
+            while current <= stop:
+                chunk_stop = min(stop, current + args.xpclr_chunk_size - 1)
+                regions.append((args.chrom, str(current), str(chunk_stop)))
+                if chunk_stop == stop:
+                    break
+                current = chunk_stop - args.xpclr_chunk_overlap + 1
+        else:
+            regions.append((args.chrom, str(start), str(stop)))
+    else:
+        regions.append((args.chrom, "NA", "NA"))
+
+    if not regions:
+        raise SystemExit("no XP-CLR regions were generated")
+
+    region_path.write_text("".join(f"{chrom}\t{start}\t{stop}\n" for chrom, start, stop in regions), encoding="utf-8")
+    return region_path, len(regions)
+
+
+def slurm_header(args: argparse.Namespace, job_name: str, array_count: int | None = None) -> str:
+    lines = [
+        "#!/bin/bash -l",
+        f"#SBATCH -D {args.workdir}",
+        f"#SBATCH -o {args.logdir}/{job_name}-%j.out",
+        f"#SBATCH -e {args.logdir}/{job_name}-%j.err",
+        f"#SBATCH -J {job_name}",
+        f"#SBATCH -t {args.time}",
+        f"#SBATCH --ntasks={args.threads}",
+        f"#SBATCH --mem={args.mem}",
+    ]
+    if array_count is not None:
+        lines.append(f"#SBATCH --array=1-{array_count}%{args.array_concurrency}")
+    lines.extend(["", "set -euo pipefail", f"mkdir -p {args.logdir}", ""])
+    return "\n".join(lines) + "\n"
+
+
+def render_preflight(args: argparse.Namespace) -> str:
+    return slurm_header(args, f"{args.prefix}_preflight") + dedent(
+        f"""\
+        module load {args.modules_report}
+
+        VCF="{args.vcf}"
+        BAM_LIST="{args.bam_list}"
+        POP_A="{args.pop_a}"
+        POP_B="{args.pop_b}"
+        REGIONS_FILE="{args.xpclr_regions_file}"
+        PREFIX="{args.prefix}"
+        SCAN_CHR="{args.chrom}"
+        SUMMARY="${{PREFIX}}.preflight_checkpoints.tsv"
+
+        report() {{ printf "%s\\t%s\\n" "$1" "$2" | tee -a "$SUMMARY"; }}
+        count_list() {{ awk 'NF && $1 !~ /^#/ {{n++}} END {{print n+0}}' "$1"; }}
+
+        printf "metric\\tvalue\\n" > "$SUMMARY"
+        report "pop_a_sample_list" "$POP_A"
+        report "pop_b_sample_list" "$POP_B"
+        report "pop_a_requested_samples" "$(count_list "$POP_A")"
+        report "pop_b_requested_samples" "$(count_list "$POP_B")"
+        report "bam_list" "$BAM_LIST"
+        if [[ -s "$BAM_LIST" ]]; then report "bam_count" "$(count_list "$BAM_LIST")"; else report "bam_count" "0"; fi
+        report "xpclr_regions" "$REGIONS_FILE"
+        report "xpclr_region_count" "$(count_list "$REGIONS_FILE")"
+        report "xpclr_ld_cutoff" "{args.ld}"
+        report "ld_decay_bp_used" "{args.ld_decay_bp if args.ld_decay_bp is not None else 'NA'}"
+        report "window_selection" "{args.window_note}"
+        report "xpclr_window_bp" "{args.window}"
+        report "xpclr_step_bp" "{args.step}"
+        report "xpclr_min_snps" "{args.min_snps}"
+        report "xpclr_max_snps" "{args.max_snps}"
+        report "xpclr_chunk_size" "{args.xpclr_chunk_size if args.xpclr_chunk_size else 'NA'}"
+        report "xpclr_chunk_overlap" "{args.xpclr_chunk_overlap}"
+        report "slurm_array_concurrency" "{args.array_concurrency}"
+
+        if [[ -s "$VCF" ]]; then
+          bcftools query -l "$VCF" > "${{PREFIX}}.vcf.samples.txt"
+          report "vcf_samples" "$(awk 'NF {{n++}} END {{print n+0}}' "${{PREFIX}}.vcf.samples.txt")"
+          report "pop_a_samples_in_vcf" "$(comm -12 <(awk 'NF && $1 !~ /^#/ {{print $1}}' "$POP_A" | sort -u) <(sort -u "${{PREFIX}}.vcf.samples.txt") | wc -l | awk '{{print $1}}')"
+          report "pop_b_samples_in_vcf" "$(comm -12 <(awk 'NF && $1 !~ /^#/ {{print $1}}' "$POP_B" | sort -u) <(sort -u "${{PREFIX}}.vcf.samples.txt") | wc -l | awk '{{print $1}}')"
+          report "vcf_total_variant_records" "$(bcftools view -H "$VCF" | awk 'END {{print NR+0}}')"
+          report "vcf_records_on_scan_chr" "$(bcftools view -H "$VCF" | awk -v chr="$SCAN_CHR" '$1 == chr {{n++}} END {{print n+0}}')"
+        else
+          report "vcf_status" "missing_or_empty:$VCF"
+        fi
+        """
+    )
+
+
+def render_prepare_bams(args: argparse.Namespace) -> str:
+    return slurm_header(args, f"{args.prefix}_prep_bams") + dedent(
+        f"""\
+        module load {args.modules_align}
+
+        # samples.tsv columns: sample_id<TAB>read1.fastq.gz<TAB>read2.fastq.gz
+        SAMPLES_TSV="{args.samples_tsv}"
+        REFERENCE="{args.reference}"
+        OUTDIR="{args.bam_outdir}"
+
+        mkdir -p "$OUTDIR"
+        bwa index "$REFERENCE"
+
+        while IFS=$'\t' read -r sample read1 read2; do
+          [[ -z "${{sample:-}}" || "$sample" == sample* ]] && continue
+          bwa mem -t {args.threads} "$REFERENCE" "$read1" "$read2" \\
+            | samtools view -bSh - \\
+            | samtools sort -o "$OUTDIR/${{sample}}.sorted.bam" -
+          samtools index "$OUTDIR/${{sample}}.sorted.bam"
+        done < "$SAMPLES_TSV"
+
+        find "$OUTDIR" -name '*.sorted.bam' | sort > "{args.bam_list}"
+        """
+    )
+
+
+def render_angsd(args: argparse.Namespace) -> str:
+    return slurm_header(args, f"{args.prefix}_angsd") + dedent(
+        f"""\
+        module load {args.modules_angsd}
+
+        REFERENCE="{args.reference}"
+        BAM_LIST="{args.bam_list}"
+        PREFIX="{args.prefix}"
+
+        samtools faidx "$REFERENCE"
+
+        angsd -bam "$BAM_LIST" \\
+          -doMaf 1 -doMajorMinor 1 -uniqueOnly 1 \\
+          -minMapQ {args.min_mapq} -minQ {args.min_q} -minInd {args.min_ind} \\
+          -doSaf 1 -anc "$REFERENCE" -GL {args.gl_model} \\
+          -out "$PREFIX" -P {args.threads}
+
+        realSFS "$PREFIX.saf.idx" -fold 1 -P {args.threads} > "$PREFIX.sfs"
+        realSFS saf2theta "$PREFIX.saf.idx" -outname "$PREFIX" -sfs "$PREFIX.sfs" -fold 1 -P {args.threads}
+        thetaStat do_stat "$PREFIX.thetas.idx" -win {args.window} -step {args.step} -outnames "$PREFIX.thetasWindow{args.window}"
+
+        angsd -bam "$BAM_LIST" \\
+          -minMapQ {args.min_mapq} -minQ {args.min_q} -GL {args.gl_model} \\
+          -doMajorMinor 1 -doMaf 1 -SNP_pval {args.snp_pval} \\
+          -doIBS 1 -doCounts 1 -doCov 1 -makeMatrix 1 \\
+          -minMaf {args.min_maf} -out "$PREFIX" -P {args.threads}
+        """
+    )
+
+
+def render_vcf_stats(args: argparse.Namespace) -> str:
+    fst_prefix = f"{args.prefix}_{Path(args.pop_a).stem}_vs_{Path(args.pop_b).stem}"
+    flag = vcftools_flag(args.vcf)
+    return slurm_header(args, f"{args.prefix}_vcf_stats") + dedent(
+        f"""\
+        module load {args.modules_vcf}
+
+        VCF="{args.vcf}"
+        PREFIX="{args.prefix}"
+        POP_A="{args.pop_a}"
+        POP_B="{args.pop_b}"
+        FST_PREFIX="{fst_prefix}"
+
+        plink --vcf "$VCF" --make-bed --out "$PREFIX"
+        plink --bfile "$PREFIX" --freq --missing --hardy --het --out "$PREFIX"
+        plink --bfile "$PREFIX" --pca 10 --out "$PREFIX"
+        plink --bfile "$PREFIX" --indep-pairwise 100 10 0.1 --out "${{PREFIX}}_prune"
+        plink --bfile "$PREFIX" --extract "${{PREFIX}}_prune.prune.in" --make-bed --out "${{PREFIX}}_pruned"
+
+        vcftools {flag} "$VCF" --window-pi {args.window} --window-pi-step {args.step} --out "$PREFIX"
+        vcftools {flag} "$VCF" --weir-fst-pop "$POP_A" --weir-fst-pop "$POP_B" \\
+          --fst-window-size {args.window} --fst-window-step {args.step} --out "$FST_PREFIX"
+
+        awk 'NR == 1 {{print; next}} {{if ($5 < 0) $5 = 0; print}}' \\
+          "$FST_PREFIX.windowed.weir.fst" > "$FST_PREFIX.windowed_fixed.fst"
+        """
+    )
+
+
+def render_xpclr_array(args: argparse.Namespace) -> str:
+    xpclr_out_base = Path(args.xpclr_out or Path(args.outdir).resolve() / "xpclr_out" / f"{args.prefix}_xpclr")
+    return slurm_header(args, f"{args.prefix}_xpclr", array_count=args.xpclr_region_count) + dedent(
+        f"""\
+        module load {args.modules_xpclr}
+
+        VCF="{args.vcf}"
+        POP_A="{args.pop_a}"
+        POP_B="{args.pop_b}"
+        REGIONS_FILE="{args.xpclr_regions_file}"
+        XPCLR_OUT_BASE="{xpclr_out_base}"
+
+        mkdir -p "$(dirname "$XPCLR_OUT_BASE")"
+
+        REGION_LINE=$(awk -v task="$SLURM_ARRAY_TASK_ID" 'NF && $1 !~ /^#/ {{i++; if (i == task) {{print; exit}}}}' "$REGIONS_FILE")
+        if [[ -z "$REGION_LINE" ]]; then
+          echo "No region found for SLURM_ARRAY_TASK_ID=$SLURM_ARRAY_TASK_ID" >&2
+          exit 1
+        fi
+        read -r REGION_CHR REGION_START REGION_STOP <<< "$REGION_LINE"
+
+        REGION_ARGS=(--chr "$REGION_CHR")
+        REGION_LABEL="$REGION_CHR"
+        if [[ "${{REGION_START:-NA}}" != "NA" && "${{REGION_STOP:-NA}}" != "NA" ]]; then
+          REGION_ARGS+=(--start "$REGION_START" --stop "$REGION_STOP")
+          REGION_LABEL="${{REGION_CHR}}_${{REGION_START}}_${{REGION_STOP}}"
+        fi
+
+        xpclr \\
+          --out "${{XPCLR_OUT_BASE}}_${{REGION_LABEL}}" \\
+          --input "$VCF" \\
+          --format vcf \\
+          --samplesA "$POP_A" \\
+          --samplesB "$POP_B" \\
+          "${{REGION_ARGS[@]}}" \\
+          --ld {args.ld} \\
+          --maxsnps {args.max_snps} \\
+          --minsnps {args.min_snps} \\
+          --size {args.window} \\
+          --step {args.step}
+        """
+    )
+
+
+def render_plot_r(args: argparse.Namespace) -> str:
+    fst_prefix = f"{args.prefix}_{Path(args.pop_a).stem}_vs_{Path(args.pop_b).stem}"
+    return dedent(
+        f"""\
+        args <- commandArgs(trailingOnly = TRUE)
+        prefix <- ifelse(length(args) >= 1, args[[1]], "{args.prefix}")
+        fst_prefix <- ifelse(length(args) >= 2, args[[2]], "{fst_prefix}")
+
+        theta_file <- paste0(prefix, ".thetasWindow{args.window}.pestPG")
+        if (file.exists(theta_file)) {{
+          d <- read.table(theta_file, header = TRUE)
+          if ("tP" %in% names(d) && "nSites" %in% names(d)) {{
+            png(paste0(prefix, "_pairwise_theta.png"), width = 1400, height = 700)
+            plot(d$WinCenter / 1e6, d$tP / d$nSites,
+                 xlab = "Window center (Mb)", ylab = "Pairwise theta per site",
+                 pch = 16, col = rgb(0.1, 0.35, 0.8, 0.55))
+            dev.off()
+          }}
+        }}
+
+        fst_file <- paste0(fst_prefix, ".windowed_fixed.fst")
+        if (file.exists(fst_file)) {{
+          fst <- read.table(fst_file, header = TRUE)
+          value_col <- grep("WEIGHTED_FST|MEAN_FST", names(fst), value = TRUE)[1]
+          pos_col <- grep("BIN_START|BIN_END", names(fst), value = TRUE)[1]
+          if (!is.na(value_col) && !is.na(pos_col)) {{
+            png(paste0(fst_prefix, "_fst.png"), width = 1400, height = 700)
+            plot(fst[[pos_col]] / 1e6, fst[[value_col]],
+                 xlab = "Position (Mb)", ylab = value_col,
+                 pch = 16, col = rgb(0.75, 0.15, 0.1, 0.55))
+            dev.off()
+          }}
+        }}
+        """
+    )
+
+
+def render_report(args: argparse.Namespace) -> str:
+    fst_prefix = f"{args.prefix}_{Path(args.pop_a).stem}_vs_{Path(args.pop_b).stem}"
+    xpclr_base = Path(args.xpclr_out or Path(args.outdir).resolve() / "xpclr_out" / f"{args.prefix}_xpclr")
+    return slurm_header(args, f"{args.prefix}_report") + dedent(
+        f"""\
+        PREFIX="{args.prefix}"
+        WINDOW="{args.window}"
+        FST_PREFIX="{fst_prefix}"
+        XPCLR_BASE="{xpclr_base}"
+        REGIONS_FILE="{args.xpclr_regions_file}"
+        SUMMARY="${{PREFIX}}.selection_scan_checkpoints.tsv"
+
+        report() {{ printf "%s\\t%s\\n" "$1" "$2" | tee -a "$SUMMARY"; }}
+        printf "metric\\tvalue\\n" > "$SUMMARY"
+
+        report "xpclr_region_count" "$(awk 'NF && $1 !~ /^#/ {{n++}} END {{print n+0}}' "$REGIONS_FILE")"
+        report "xpclr_window_bp" "$WINDOW"
+        report "xpclr_step_bp" "{args.step}"
+        report "xpclr_ld_cutoff" "{args.ld}"
+        report "ld_decay_bp_used" "{args.ld_decay_bp if args.ld_decay_bp is not None else 'NA'}"
+
+        THETA_FILE="${{PREFIX}}.thetasWindow${{WINDOW}}.pestPG"
+        if [[ -s "$THETA_FILE" ]]; then
+          awk 'BEGIN {{OFS="\t"}}
+            NR == 1 {{for (i=1; i<=NF; i++) idx[$i]=i; next}}
+            idx["nSites"] && $idx["nSites"] > 0 {{
+              n++;
+              if (idx["tP"]) sum_p += $idx["tP"] / $idx["nSites"];
+              if (idx["tW"]) sum_w += $idx["tW"] / $idx["nSites"];
+            }}
+            END {{
+              print "theta_windows", n+0;
+              if (n > 0 && sum_p != "") print "mean_pairwise_theta_per_site", sum_p/n;
+              if (n > 0 && sum_w != "") print "mean_watterson_theta_per_site", sum_w/n;
+            }}' "$THETA_FILE" | tee -a "$SUMMARY"
+        else
+          report "theta_status" "missing:$THETA_FILE"
+        fi
+
+        FST_FILE="${{FST_PREFIX}}.windowed_fixed.fst"
+        if [[ -s "$FST_FILE" ]]; then
+          awk 'BEGIN {{OFS="\t"}}
+            NR == 1 {{
+              for (i=1; i<=NF; i++) if ($i ~ /WEIGHTED_FST|MEAN_FST/) col=i;
+              next
+            }}
+            col && $col != "nan" && $col != "-nan" {{n++; sum += $col; if (n == 1 || $col > max) max=$col}}
+            END {{
+              print "fst_windows", n+0;
+              if (n > 0) {{print "mean_windowed_fst", sum/n; print "max_windowed_fst", max}}
+            }}' "$FST_FILE" | tee -a "$SUMMARY"
+        else
+          report "fst_status" "missing:$FST_FILE"
+        fi
+
+        XPCLR_DIR="$(dirname "$XPCLR_BASE")"
+        XPCLR_STEM="$(basename "$XPCLR_BASE")"
+        if [[ -d "$XPCLR_DIR" ]]; then
+          report "xpclr_output_files" "$(find "$XPCLR_DIR" -type f -name "${{XPCLR_STEM}}_*" | wc -l | awk '{{print $1}}')"
+        else
+          report "xpclr_output_files" "0"
+        fi
+        """
+    )
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Generate editable Slurm-friendly templates for ANGSD, PLINK/vcftools, checkpoint reporting, and Slurm-array XP-CLR scans."
+    )
+    parser.add_argument("--outdir", default="selection_scan_run", help="Directory for generated templates.")
+    parser.add_argument("--prefix", default="selection_scan", help="Output prefix.")
+    parser.add_argument("--workdir", default=str(Path.cwd()), help="Slurm working directory.")
+    parser.add_argument("--logdir", default="slurm-log", help="Slurm log directory.")
+    parser.add_argument("--time", default="24:00:00", help="Slurm wall time.")
+    parser.add_argument("--mem", default="32G", help="Slurm memory.")
+    parser.add_argument("--threads", type=positive_int, default=4, help="Threads/tasks per Slurm job.")
+    parser.add_argument("--reference", default="reference.fa", help="Reference FASTA.")
+    parser.add_argument("--samples-tsv", default="samples.tsv", help="FASTQ sample sheet for BAM preparation.")
+    parser.add_argument("--bam-outdir", default="bam", help="Output directory for prepared BAMs.")
+    parser.add_argument("--bam-list", default="bam_list.txt", help="BAM list path.")
+    parser.add_argument("--vcf", default="input.vcf", help="Input VCF path.")
+    parser.add_argument("--pop-a", default="pop_a.txt", help="Object/target population sample file.")
+    parser.add_argument("--pop-b", default="pop_b.txt", help="Reference/comparison population sample file.")
+    parser.add_argument("--chr", dest="chrom", default="1", help="Chromosome for XP-CLR.")
+    parser.add_argument("--start", help="Optional XP-CLR start coordinate.")
+    parser.add_argument("--stop", help="Optional XP-CLR stop coordinate.")
+    parser.add_argument("--regions-file", help="Optional whitespace-delimited XP-CLR regions file: chr start stop.")
+    parser.add_argument("--window", type=positive_int, help="Window size. Default is 25000 unless --auto-window is used.")
+    parser.add_argument("--step", type=positive_int, help="Step size. Default is 5000 unless --auto-window is used.")
+    parser.add_argument("--auto-window", action="store_true", help="Choose window/step from --ld-decay-bp.")
+    parser.add_argument("--ld-decay-bp", type=positive_int, help="Empirical LD-decay distance in bp at the chosen r2 threshold.")
+    parser.add_argument("--ld-window-factor", type=float, default=5.0, help="Multiplier from LD-decay bp to XP-CLR window size.")
+    parser.add_argument("--step-fraction", type=float, default=0.2, help="Auto step as fraction of auto window.")
+    parser.add_argument("--min-window", type=positive_int, default=25000, help="Minimum auto-selected XP-CLR window size.")
+    parser.add_argument("--min-step", type=positive_int, default=1000, help="Minimum auto-selected XP-CLR step size.")
+    parser.add_argument("--round-window-to", type=positive_int, default=1000, help="Round auto-selected window/step up to this bp quantum.")
+    parser.add_argument("--ld", default="0.7", help="XP-CLR LD cutoff.")
+    parser.add_argument("--max-snps", type=positive_int, default=200, help="XP-CLR max SNPs per window.")
+    parser.add_argument("--min-snps", type=positive_int, default=200, help="XP-CLR min SNPs per window.")
+    parser.add_argument("--xpclr-out", help="Full XP-CLR output base prefix. Array tasks append region labels.")
+    parser.add_argument("--xpclr-chunk-size", type=positive_int, default=5000000, help="Chunk size for generated XP-CLR array regions. Use 0 to keep one region.")
+    parser.add_argument("--xpclr-chunk-overlap", type=nonnegative_int, help="Overlap between generated chunks. Default equals XP-CLR window size.")
+    parser.add_argument("--array-concurrency", type=positive_int, default=8, help="Slurm array concurrency cap.")
+    parser.add_argument("--min-mapq", type=positive_int, default=30, help="ANGSD minimum mapping quality.")
+    parser.add_argument("--min-q", type=positive_int, default=20, help="ANGSD minimum base quality.")
+    parser.add_argument("--min-ind", type=positive_int, default=6, help="ANGSD minimum individuals.")
+    parser.add_argument("--gl-model", default="2", help="ANGSD genotype likelihood model.")
+    parser.add_argument("--snp-pval", default="2e-6", help="ANGSD SNP p-value threshold.")
+    parser.add_argument("--min-maf", default="0.05", help="ANGSD minimum MAF for PCA.")
+    parser.add_argument("--modules-align", default="bwa samtools picard", help="Modules for BAM preparation.")
+    parser.add_argument("--modules-angsd", default="samtools angsd", help="Modules for ANGSD.")
+    parser.add_argument("--modules-vcf", default="plink vcftools", help="Modules for VCF stats.")
+    parser.add_argument("--modules-xpclr", default="xpclr/1.1", help="Modules for XP-CLR.")
+    parser.add_argument("--modules-report", default="bcftools", help="Modules for checkpoint reporting.")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing generated files.")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    if args.xpclr_chunk_size == 0:
+        args.xpclr_chunk_size = None
+    resolve_windowing(args)
+
+    outdir = Path(args.outdir)
+    script_dir = outdir / "scripts"
+    script_dir.mkdir(parents=True, exist_ok=True)
+
+    region_path, region_count = build_regions(args, outdir)
+    args.xpclr_regions_file = str(region_path)
+    args.xpclr_region_count = region_count
+
+    files = {
+        "00_preflight_checkpoints.sh": render_preflight(args),
+        "01_prepare_bams.sh": render_prepare_bams(args),
+        "02_angsd_diversity_pca.sh": render_angsd(args),
+        "03_vcf_stats.sh": render_vcf_stats(args),
+        "04_xpclr_array.sh": render_xpclr_array(args),
+        "05_plot_selection_scan.R": render_plot_r(args),
+        "06_report_checkpoints.sh": render_report(args),
+    }
+
+    for filename, content in files.items():
+        path = script_dir / filename
+        if path.exists() and not args.force:
+            raise SystemExit(f"{path} exists; rerun with --force to overwrite")
+        if filename.endswith(".sh"):
+            write_executable(path, content)
+        else:
+            path.write_text(content, encoding="utf-8")
+
+    print(f"Wrote {len(files)} templates to {script_dir}")
+    print(f"Wrote {region_count} XP-CLR regions to {region_path}")
+    print(f"XP-CLR window={args.window}, step={args.step}, LD cutoff={args.ld}")
+    print("Review paths, module names, sample lists, resources, checkpoints, and Slurm array limits before running.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

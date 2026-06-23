@@ -1,0 +1,4 @@
+interface:
+  display_name: "Selection Scan"
+  short_description: "LD-aware selection scan pipelines"
+  default_prompt: "Use $run-selection-scan to generate an LD-aware selection scan pipeline with checkpoint reports and Slurm-array XP-CLR jobs."

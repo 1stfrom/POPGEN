@@ -1,0 +1,87 @@
+---
+name: run-selection-scan
+description: Build and run population-genetic selection scan workflows from BAM, FASTQ, or VCF inputs. Use when Codex needs to plan, generate scripts for, QC, troubleshoot, or interpret ANGSD nucleotide-diversity/theta/PCA runs, PLINK or vcftools population-statistic summaries, Weir-Cockerham Fst windows, LD-informed XP-CLR scans, Slurm-array XP-CLR jobs, checkpoint reports with theta/SNP/sample counts, or related selection-scan pipelines using population sample lists.
+---
+
+# Run Selection Scan
+
+## Overview
+
+Use this skill to turn population-genetics inputs into an executable selection-scan workflow. Prefer the bundled script generator for reproducible command templates, checkpoint reporting, LD-informed XP-CLR window selection, and Slurm-array execution over genomic regions.
+
+## Initial Checks
+
+Collect or confirm these before generating commands:
+
+- Input mode: aligned BAM list, paired FASTQs plus reference, or VCF/VCF.GZ.
+- Reference FASTA path and whether `samtools faidx` and aligner indexes already exist.
+- Population sample lists: object/target population and reference/comparison population.
+- Scan region: chromosome, optional start/stop, window size, step size, or region/chunk file.
+- LD information: empirical LD-decay distance in bp at the chosen r2 threshold when available, plus XP-CLR `--ld` pruning cutoff.
+- Cluster details: module names, Slurm project directory, threads, memory, wall time, array concurrency, and whether commands should be submitted or only written.
+
+Ask only for missing values that change commands materially. If LD decay is missing, either keep an explicit user-provided window or generate a small window-size sensitivity plan rather than pretending the XP-CLR `--ld` cutoff alone defines physical window length.
+
+## Required Checkpoints
+
+Always report or generate scripts that report these checkpoints before interpretation:
+
+- Population sample counts: number of requested samples in population A and population B, and how many are present in the VCF sample list when a VCF is used.
+- SNP counts: total SNPs in the VCF, SNPs on the scan chromosome, and planned XP-CLR region count.
+- Diversity values: theta/pi summaries from ANGSD `.pestPG` windows, including mean pairwise theta per site and mean Watterson theta per site when available.
+- Scan parameters: LD decay value used for auto-windowing, XP-CLR `--ld`, window size, step size, min/max SNPs, chunk size, and array concurrency.
+
+Preserve raw output files alongside checkpoint summaries.
+
+## Workflow
+
+1. Prepare BAMs only when starting from FASTQs.
+   - Index the reference with `bwa index`.
+   - Align paired reads with `bwa mem`, convert to BAM, sort, index, and optionally mark duplicates with Picard.
+   - Keep a BAM list with one sorted/indexed BAM path per line.
+
+2. Estimate diversity and PCA from BAMs with ANGSD when low or uneven depth makes genotype calls risky.
+   - Use genotype likelihoods, mapping/base quality filters, `-doSaf`, and folded SFS when ancestral states are unavailable.
+   - Run `realSFS`, `realSFS saf2theta`, then `thetaStat do_stat` for windowed theta/pi.
+   - Use ANGSD IBS/covariance output for PCA when depth imbalance matters.
+
+3. Use VCF-based summaries when reliable genotype calls are available.
+   - Convert VCF to PLINK binary files for MAF, missingness, Hardy-Weinberg, heterozygosity, PCA, and pruning.
+   - Use vcftools for windowed pi and Weir-Cockerham Fst between population sample lists.
+   - Clamp negative windowed Fst to zero only as a reporting/post-processing choice and preserve the original file.
+
+4. Choose XP-CLR windowing from LD and run XP-CLR as a Slurm array for heavy scans.
+   - Prefer `--auto-window --ld-decay-bp <bp>` so the generator sets window and step from empirical LD decay.
+   - Use chunks/regions for array tasks and keep overlap at least one XP-CLR window unless the user provides curated regions.
+   - Treat samplesA as the object/target population and samplesB as the reference population.
+   - Use a unique full output prefix per array task.
+
+5. Plot, report, and review outputs.
+   - Inspect pi/theta, Fst, and XP-CLR score tracks by chromosome position.
+   - Check sample-list consistency, chromosome naming, low-SNP windows, missingness, and population structure before interpreting peaks.
+   - Include checkpoint summaries in the final report.
+
+## Bundled Resources
+
+- Read `references/pipeline_notes.md` when choosing commands, checkpoint metrics, LD/window defaults, Slurm arrays, or troubleshooting checks.
+- Use `scripts/render_selection_scan_pipeline.py` to generate editable Slurm-friendly shell and R plotting templates:
+
+```bash
+python scripts/render_selection_scan_pipeline.py \
+  --outdir selection_scan_run \
+  --prefix maize \
+  --reference maize-genome-V5.fa \
+  --bam-list bam_list_maize.txt \
+  --vcf TEO_LR_MZ_test.vcf.gz \
+  --pop-a maize.txt \
+  --pop-b teo.txt \
+  --chr 10 \
+  --start 98000000 \
+  --stop 105000000 \
+  --auto-window \
+  --ld-decay-bp 5000 \
+  --xpclr-chunk-size 5000000 \
+  --array-concurrency 8
+```
+
+Run generated scripts only after reviewing paths, module names, sample lists, computed window/step values, Slurm resources, and array limits.
