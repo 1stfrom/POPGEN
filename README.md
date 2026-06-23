@@ -1,10 +1,35 @@
-# POPGEN Codex Skills
+# POPGEN Agent Skills
 
-This repository shares Codex skills for population genetics workflows.
+This repository shares agent skills for population genetics workflows, including Codex and Claude Code versions.
 
 ## Available skills
 
 - `run-selection-scan`: build LD-aware population-genetic selection scan pipelines with ANGSD, PLINK, vcftools, XP-CLR, checkpoint reports, and Slurm-array XP-CLR jobs.
+
+## Install in Claude Code
+
+This repository includes a project skill at `.claude/skills/run-selection-scan`. To use it in Claude Code for this repo:
+
+```bash
+git clone https://github.com/1stfrom/POPGEN.git
+cd POPGEN
+claude
+```
+
+Then invoke:
+
+```text
+/run-selection-scan generate an LD-aware XP-CLR pipeline for my VCF and two population lists
+```
+
+To install it as a personal Claude Code skill available in all projects:
+
+```bash
+mkdir -p ~/.claude/skills
+cp -R .claude/skills/run-selection-scan ~/.claude/skills/run-selection-scan
+```
+
+Claude Code uses `/run-selection-scan` for this version.
 
 ## Install in Codex
 
