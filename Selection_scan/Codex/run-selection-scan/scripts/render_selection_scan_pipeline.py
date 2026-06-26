@@ -592,6 +592,91 @@ def render_plot_r(args: argparse.Namespace) -> str:
     )
 
 
+
+def render_plot_job(args: argparse.Namespace) -> str:
+    fst_prefix = f"{args.prefix}_{Path(args.pop_a).stem}_vs_{Path(args.pop_b).stem}"
+    merged = Path(args.xpclr_merged or Path(args.outdir).resolve() / "merged_xpclr.txt")
+    chr_len = args.chr_len_file or "chr_length.txt"
+    plot_r = Path(args.outdir).resolve() / "scripts" / "06_plot_selection_scan.R"
+    return slurm_header(args, f"{args.prefix}_plot") + dedent(
+        f"""\
+        module load {args.modules_r}
+
+        Rscript "{plot_r}" "{fst_prefix}.windowed.weir.fst" "{merged}" "{chr_len}"
+        """
+    )
+
+
+def render_submit_jobs(args: argparse.Namespace) -> str:
+    script_dir = Path(args.outdir).resolve() / "scripts"
+    return dedent(
+        f"""\
+        #!/bin/bash
+        set -euo pipefail
+
+        SCRIPT_DIR="{script_dir}"
+        WORKDIR="{args.workdir}"
+        PREFIX="{args.prefix}"
+        SUMMARY="${{PREFIX}}.submitted_jobs.tsv"
+
+        if ! command -v sbatch >/dev/null 2>&1; then
+          echo "sbatch not found. Use interactive mode or run this submit helper on the Slurm login node." >&2
+          exit 1
+        fi
+
+        cd "$WORKDIR"
+        printf "step\\tjob_id\\tscript\\n" > "$SUMMARY"
+
+        submit_job() {{
+          local step="$1"
+          local script="$2"
+          shift 2
+          local script_path="${{SCRIPT_DIR}}/${{script}}"
+          local output job_id
+          if [[ ! -s "$script_path" ]]; then
+            echo "Missing submit script: $script_path" >&2
+            exit 1
+          fi
+          output=$(sbatch "$@" "$script_path")
+          job_id=$(awk '{{print $NF}}' <<< "$output")
+          printf "%s\\t%s\\t%s\\n" "$step" "$job_id" "$script" >> "$SUMMARY"
+          printf "Submitted %s as job %s (%s)\\n" "$step" "$job_id" "$script" >&2
+          printf "%s" "$job_id"
+        }}
+
+        PREFLIGHT_JOB=$(submit_job preflight 00_preflight_checkpoints.sh)
+        BASE_DEP="afterok:${{PREFLIGHT_JOB}}"
+
+        PREPARE_JOB=""
+        if [[ "${{SUBMIT_PREPARE_BAMS:-0}}" == "1" ]]; then
+          PREPARE_JOB=$(submit_job prepare_bams 01_prepare_bams.sh --dependency="$BASE_DEP")
+        fi
+
+        ANGSD_JOB=""
+        if [[ "${{SUBMIT_ANGSD:-0}}" == "1" ]]; then
+          ANGSD_DEP="$BASE_DEP"
+          if [[ -n "$PREPARE_JOB" ]]; then
+            ANGSD_DEP="afterok:${{PREPARE_JOB}}"
+          fi
+          ANGSD_JOB=$(submit_job angsd_diversity_pca 02_angsd_diversity_pca.sh --dependency="$ANGSD_DEP")
+        fi
+
+        VCF_JOB=$(submit_job vcf_stats_fst 03_vcf_stats.sh --dependency="$BASE_DEP")
+        XPCLR_JOB=$(submit_job xpclr_array 04_xpclr_array.sh --dependency="$BASE_DEP")
+        MERGE_JOB=$(submit_job merge_xpclr 05_merge_xpclr.sh --dependency="afterok:${{XPCLR_JOB}}")
+        PLOT_JOB=$(submit_job plot_selection_scan 07_plot_selection_scan.sh --dependency="afterok:${{VCF_JOB}}:${{MERGE_JOB}}")
+
+        REPORT_DEPS="${{PREFLIGHT_JOB}}:${{VCF_JOB}}:${{MERGE_JOB}}"
+        if [[ -n "$ANGSD_JOB" ]]; then
+          REPORT_DEPS="${{REPORT_DEPS}}:${{ANGSD_JOB}}"
+        fi
+        REPORT_JOB=$(submit_job report_checkpoints 08_report_checkpoints.sh --dependency="afterok:${{REPORT_DEPS}}")
+
+        echo "Submitted selection-scan jobs. Job table: $WORKDIR/$SUMMARY"
+        echo "Optional BAM/ANGSD submission: set SUBMIT_PREPARE_BAMS=1 and/or SUBMIT_ANGSD=1 before running this helper."
+        """
+    )
+
 def render_report(args: argparse.Namespace) -> str:
     fst_prefix = f"{args.prefix}_{Path(args.pop_a).stem}_vs_{Path(args.pop_b).stem}"
     xpclr_base = Path(args.xpclr_out or Path(args.outdir).resolve() / "xpclr_out" / f"{args.prefix}_xpclr")
@@ -724,6 +809,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--modules-vcf", default="plink vcftools", help="Modules for VCF stats.")
     parser.add_argument("--modules-xpclr", default="xpclr/1.1", help="Modules for XP-CLR.")
     parser.add_argument("--modules-report", default="bcftools", help="Modules for checkpoint reporting.")
+    parser.add_argument("--modules-r", default="R", help="Module for R plotting jobs.")
     parser.add_argument("--force", action="store_true", help="Overwrite existing generated files.")
     return parser.parse_args()
 
@@ -767,7 +853,9 @@ def main() -> int:
         "04_xpclr_array.sh": render_xpclr_array(args),
         "05_merge_xpclr.sh": render_merge_xpclr(args),
         "06_plot_selection_scan.R": render_plot_r(args),
-        "07_report_checkpoints.sh": render_report(args),
+        "07_plot_selection_scan.sh": render_plot_job(args),
+        "08_report_checkpoints.sh": render_report(args),
+        "09_submit_jobs.sh": render_submit_jobs(args),
     }
 
     for filename, content in files.items():
@@ -783,7 +871,7 @@ def main() -> int:
     print(f"Wrote {region_count} XP-CLR regions to {region_path}")
     print(f"Wrote {chrom_count} XP-CLR chromosomes to {chrom_path}")
     print(f"XP-CLR window={args.window}, step={args.step}, LD cutoff={args.ld}")
-    print("Review paths, module names, sample lists, resources, checkpoints, and Slurm array limits before running.")
+    print(f"Review paths, module names, sample lists, resources, checkpoints, and Slurm array limits; then submit with {script_dir / '09_submit_jobs.sh'} unless interactive mode was requested.")
     return 0
 
 

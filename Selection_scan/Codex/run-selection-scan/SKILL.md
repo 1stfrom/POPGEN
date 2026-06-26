@@ -1,13 +1,13 @@
 ---
 name: run-selection-scan
-description: Build and run population-genetic selection scan workflows from BAM, FASTQ, or VCF inputs. Use when Codex needs to plan, generate scripts for, QC, troubleshoot, or interpret ANGSD theta/pi/PCA runs, PLINK or vcftools summaries, Weir-Cockerham Fst windows, LD-informed XP-CLR scans, Slurm-array XP-CLR jobs, or checkpoint reports. Requires chromosome information and two comparison genotype-ID sets for selection scans.
+description: Build, submit, and monitor population-genetic selection scan workflows from BAM, FASTQ, or VCF inputs. Use when Codex needs to plan, generate Slurm scripts for, submit jobs for, QC, troubleshoot, or interpret ANGSD theta/pi/PCA runs, PLINK or vcftools summaries, Weir-Cockerham Fst windows, LD-informed XP-CLR scans, Slurm-array XP-CLR jobs, or checkpoint reports. Requires chromosome information and two comparison genotype-ID sets for selection scans. Submit jobs by default unless the user explicitly requests interactive mode.
 ---
 
 # Run Selection Scan
 
 ## Overview
 
-Use this skill to turn population-genetics inputs into an executable selection-scan workflow. Prefer the bundled script generator for reproducible command templates, checkpoint reporting, LD-informed XP-CLR window selection, and Slurm-array execution over chromosomes or genomic regions.
+Use this skill to turn population-genetics inputs into an executable selection-scan workflow. Prefer the bundled script generator for reproducible command templates, checkpoint reporting, LD-informed XP-CLR window selection, and Slurm-array execution over chromosomes or genomic regions. Submit generated Slurm jobs by default unless the user explicitly requests interactive mode.
 
 ## Initial Checks
 
@@ -18,9 +18,9 @@ Collect or confirm these before generating commands:
 - Required comparison groups: two genotype-ID list files, one for the object/target group and one for the reference/comparison group; use one genotype ID per line.
 - Required chromosome information: explicit chromosome name/ID through `--chr`, a chromosome set through `--chromosomes` with `--chr-len-file`, or a region/chunk file with a chromosome column. Optional start/stop, window size, and step size can refine the scan region.
 - LD information: empirical LD-decay distance in bp at the chosen r2 threshold when available, plus XP-CLR `--ld` pruning cutoff.
-- Cluster details: module names, Slurm project directory, threads, memory, wall time, array concurrency, and whether commands should be submitted or only written.
+- Cluster details: module names, Slurm project directory, threads, memory, wall time, and array concurrency. Submission is the default; only switch to interactive/no-submit behavior when the user explicitly asks.
 
-Ask only for missing values that change commands materially. Do not generate final pipeline scripts until chromosome information and both comparison genotype-ID sets are provided. If LD decay is missing, either keep an explicit user-provided window or generate a small window-size sensitivity plan rather than pretending the XP-CLR `--ld` cutoff alone defines physical window length.
+Ask only for missing values that change commands materially. Do not generate final pipeline scripts until chromosome information and both comparison genotype-ID sets are provided. If LD decay is missing, either keep an explicit user-provided window or generate a small window-size sensitivity plan rather than pretending the XP-CLR `--ld` cutoff alone defines physical window length. Do not ask whether to submit jobs; assume Slurm submission unless the user says interactive mode, no-submit, dry-run, or templates only.
 
 ## Required Checkpoints
 
@@ -56,7 +56,8 @@ Preserve raw output files alongside checkpoint summaries.
    - Treat samplesA as the object/target population and samplesB as the reference population.
    - Merge windowed XP-CLR files with `05_merge_xpclr.sh` before plotting.
 
-5. Plot, report, and review outputs.
+5. Submit, plot, report, and review outputs.
+   - Submit generated Slurm jobs with `09_submit_jobs.sh` after reviewing paths, modules, resources, and array limits. If `sbatch` is unavailable, report that submission is blocked and give the exact helper command to run on the Slurm login node.
    - Inspect pi/theta, Fst, and XP-CLR score tracks by chromosome position.
    - Check sample-list consistency, chromosome naming, low-SNP windows, missingness, and population structure before interpreting peaks.
    - Include checkpoint summaries in the final report.
@@ -83,4 +84,4 @@ python scripts/render_selection_scan_pipeline.py \
   --mail-user nathanchu@huskers.unl.edu
 ```
 
-Run generated scripts only after reviewing paths, module names, sample lists, computed window/step values, Slurm resources, and array limits.
+After reviewing paths, module names, sample lists, computed window/step values, Slurm resources, and array limits, submit by default with `bash selection_scan_run/scripts/09_submit_jobs.sh`. For BAM preparation or ANGSD jobs, set `SUBMIT_PREPARE_BAMS=1` and/or `SUBMIT_ANGSD=1` before running the helper. In interactive mode only, stop after generating scripts or run commands manually instead of submitting with `sbatch`.

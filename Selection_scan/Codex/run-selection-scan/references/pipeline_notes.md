@@ -20,6 +20,24 @@ Generate or request these checkpoints for every real scan:
 
 Do not proceed to final script generation without chromosome information and two comparison genotype-ID sets. Use raw and post-processed outputs together in reports. Do not replace raw Fst, theta, or XP-CLR files with summarized files.
 
+## Default Slurm Submission Policy
+
+Submit selection-scan jobs by default after generating scripts and reviewing paths, modules, resources, and Slurm array limits. Do not ask whether to submit unless the user has already requested interactive mode, no-submit mode, dry-run behavior, or templates only.
+
+Use the generated submit helper:
+
+```bash
+bash selection_scan_run/scripts/09_submit_jobs.sh
+```
+
+The helper submits the default VCF/XP-CLR workflow in dependency order: preflight checkpoints, VCF statistics/Fst, XP-CLR array, XP-CLR merge, plotting, and checkpoint report. Submit BAM preparation and ANGSD jobs only when those inputs are part of the request:
+
+```bash
+SUBMIT_PREPARE_BAMS=1 SUBMIT_ANGSD=1 bash selection_scan_run/scripts/09_submit_jobs.sh
+```
+
+If `sbatch` is unavailable in the current shell, report that submission is blocked and provide the exact helper command to run on the Slurm login node. In explicit interactive mode, run scripts manually or provide commands without submitting jobs.
+
 ## LD-Informed XP-CLR Windows
 
 XP-CLR `--ld` is an LD pruning/correlation cutoff. It is not itself a physical distance. For physical window choice, prefer an empirical LD-decay distance such as the bp distance where mean r2 drops below the selected threshold.
@@ -120,7 +138,7 @@ for f in $(ls Chr*_*.xpclr | sort -V); do
 done >> ../merged_xpclr.txt
 ```
 
-The bundled generator writes `05_merge_xpclr.sh` for this step.
+The bundled generator writes `05_merge_xpclr.sh` for this step and `09_submit_jobs.sh` to submit the dependency-ordered Slurm workflow.
 
 ### Fst Scan Template
 
