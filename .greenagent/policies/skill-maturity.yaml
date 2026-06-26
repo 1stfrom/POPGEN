@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "id": "skill-maturity-ladder",
+  "version": "0.1.0",
+  "description": "Maturity tier definitions, gate requirements, and promotion rules for POPGEN agent skills.",
+  "species_scope": ["maize", "sorghum", "grasses"],
+  "compute_targets": ["hcc-slurm", "local-mac"],
+  "tiers": [
+    {
+      "id": "T0",
+      "name": "SKETCH",
+      "description": "Idea and rough SKILL.md exist. No working code.",
+      "gate_requirements": {
+        "artifacts": ["SKILL.md draft or design document"],
+        "test_layers": [],
+        "adoption_ring": "R0",
+        "reviewer_sign_off": false
+      }
+    },
+    {
+      "id": "T1",
+      "name": "PROTOTYPE",
+      "description": "Working code, tested on at least one dataset by the developer.",
+      "gate_requirements": {
+        "artifacts": ["SKILL.md", "working generator or pipeline code", "at least one successful run record"],
+        "test_layers": ["toy"],
+        "adoption_ring": "R0",
+        "reviewer_sign_off": false
+      }
+    },
+    {
+      "id": "T2",
+      "name": "VALIDATED",
+      "description": "Tested on 3+ datasets including toy and benchmark, used by at least 2 lab members, tested on at least 2 grass species.",
+      "gate_requirements": {
+        "artifacts": ["SKILL.md", "MATURITY.md with evidence", "test fixtures", "user guide"],
+        "test_layers": ["toy", "benchmark"],
+        "production_attempted": true,
+        "species_tested": 2,
+        "adoption_ring": "R1",
+        "min_users": 2,
+        "reviewer_sign_off": false
+      }
+    },
+    {
+      "id": "T3",
+      "name": "REVIEWED",
+      "description": "Domain expert has confirmed scientific validity via structured checklist PR. At least one external user has run the skill.",
+      "gate_requirements": {
+        "artifacts": ["SKILL.md", "MATURITY.md", "completed review checklist PR", "external user run record"],
+        "test_layers": ["toy", "benchmark", "production"],
+        "adversarial_documented": true,
+        "adoption_ring": "R2",
+        "min_users": 3,
+        "reviewer_sign_off": true,
+        "reviewer_requirements": "domain expert who is not a co-developer"
+      }
+    },
+    {
+      "id": "T4",
+      "name": "PUBLISHED",
+      "description": "Citable artifact exists: paper, Zenodo DOI, or versioned release with expert endorsement. All test layers pass with reproducibility evidence.",
+      "gate_requirements": {
+        "artifacts": ["SKILL.md", "MATURITY.md", "citable reference (DOI, preprint, or paper)", "versioned GitHub release", "compute-environment docs"],
+        "test_layers": ["toy", "benchmark", "production", "adversarial"],
+        "adoption_ring": "R3",
+        "reviewer_sign_off": true,
+        "reproducibility_evidence": true
+      }
+    }
+  ],
+  "promotion_rules": {
+    "proposer": "Learner agent or human",
+    "approver": "human (mandatory)",
+    "tracking": "greenagent promotion-history.json",
+    "drift_policy": "Any tier demotion requires human decision and is recorded as drift"
+  },
+  "adoption_rings": [
+    {
+      "id": "R0",
+      "name": "DEVELOPER",
+      "requirements": ["working SKILL.md", "at least one successful run by author"]
+    },
+    {
+      "id": "R1",
+      "name": "LAB",
+      "requirements": ["README with installation for Claude Code and Codex", "example command", "expected output sample", "at least one non-author lab member has run it"]
+    },
+    {
+      "id": "R2",
+      "name": "COLLABORATOR",
+      "requirements": ["user guide", "bundled example dataset", "GitHub issue tracker active", "tested on >= 2 grass species", "structured feedback from external user"]
+    },
+    {
+      "id": "R3",
+      "name": "PUBLIC",
+      "requirements": ["domain expert sign-off via checklist PR", "versioned GitHub release", "citable reference", "compute-environment docs for HCC and Mac"]
+    }
+  ]
+}

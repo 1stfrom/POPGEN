@@ -2,6 +2,19 @@
 
 This repository shares agent skills for population genetics workflows. Each skill has a topic-level root directory with tool-specific packages underneath.
 
+Species scope: grass crops (maize, sorghum). Compute targets: UNL HCC (Slurm) and local Mac.
+
+## Skill Catalog
+
+| Skill | Tier | Ring | Tests | Targets | Species Tested |
+|-------|------|------|-------|---------|----------------|
+| [selection-scan](Selection_scan/) | T1: PROTOTYPE | R0: DEV | toy: 9/9 | HCC, Mac | Maize |
+| genomic-selection | T0: SKETCH | R0: DEV | — | HCC | Maize |
+
+Tier definitions: T0 SKETCH, T1 PROTOTYPE, T2 VALIDATED, T3 REVIEWED, T4 PUBLISHED.
+Ring definitions: R0 DEVELOPER, R1 LAB, R2 COLLABORATOR, R3 PUBLIC.
+See [doc/ADOPTION_RINGS.md](doc/ADOPTION_RINGS.md) and [.greenagent/policies/skill-maturity.yaml](.greenagent/policies/skill-maturity.yaml) for details.
+
 ## Repository layout
 
 ```text
@@ -10,6 +23,13 @@ Selection_scan/
     run-selection-scan/
   Codex/
     run-selection-scan/
+  MATURITY.md
+  tests/
+    toy/
+    benchmark/
+    production/
+    adversarial/
+  review/
 ```
 
 ## Available skills

@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "greenagent_version": "0.7.2",
+  "project_id": "popgen",
+  "project_root": ".",
+  "unit_of_operation": "single-project",
+  "zones": {
+    "project_workspace": ".",
+    "software_state": ".greenagent",
+    "review_bridge": "local-review"
+  },
+  "state_backend": {
+    "type": "sqlite",
+    "path": ".greenagent/state/greenagent.sqlite",
+    "status": "contract-only-horizon-0"
+  },
+  "compatibility": {
+    "greenagent_0_2_manifest": ".research-template/project.yaml",
+    "template_layout_required": false
+  },
+  "harness": {
+    "mode": "human-operated-vscode",
+    "supported_agents": [
+      "claude",
+      "codex",
+      "copilot"
+    ],
+    "canonical_policy": "AGENTS.md",
+    "autonomous_agent_launch": false,
+    "provider_credentials_stored": false
+  }
+}

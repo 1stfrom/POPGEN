@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "files": [
+    "cycle-history.md",
+    "handoff-log.md",
+    "project.md"
+  ]
+}

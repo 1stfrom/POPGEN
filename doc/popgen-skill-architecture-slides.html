@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>POPGEN Skill Architecture</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+  :root {
+    --bg-primary: #0a0e1a;
+    --bg-secondary: #111827;
+    --bg-card: #1a2236;
+    --bg-card-hover: #1f2a42;
+    --accent-green: #22c55e;
+    --accent-green-dim: #16a34a;
+    --accent-blue: #3b82f6;
+    --accent-amber: #f59e0b;
+    --accent-red: #ef4444;
+    --accent-purple: #a855f7;
+    --accent-cyan: #06b6d4;
+    --text-primary: #f1f5f9;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+    --border: #1e293b;
+    --border-accent: #334155;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: 'Inter', system-ui, sans-serif;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    overflow: hidden;
+    height: 100vh;
+  }
+
+  .deck { height: 100vh; width: 100vw; position: relative; }
+
+  .slide {
+    position: absolute;
+    inset: 0;
+    display: none;
+    flex-direction: column;
+    padding: 4vh 5vw;
+    opacity: 0;
+    transition: opacity 0.5s ease;
+  }
+  .slide.active { display: flex; opacity: 1; }
+
+  /* --- Navigation --- */
+  .nav {
+    position: fixed;
+    bottom: 2vh;
+    right: 3vw;
+    display: flex;
+    gap: 8px;
+    z-index: 100;
+    align-items: center;
+  }
+  .nav button {
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-accent);
+    border-radius: 8px;
+    padding: 8px 16px;
+    font-size: 14px;
+    cursor: pointer;
+    transition: all 0.2s;
+    font-family: 'Inter', sans-serif;
+  }
+  .nav button:hover { background: var(--bg-card-hover); color: var(--text-primary); }
+  .slide-counter {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 13px;
+    color: var(--text-muted);
+    padding: 0 8px;
+  }
+  .progress-bar {
+    position: fixed;
+    top: 0; left: 0;
+    height: 3px;
+    background: linear-gradient(90deg, var(--accent-green), var(--accent-cyan));
+    transition: width 0.4s ease;
+    z-index: 100;
+  }
+
+  /* --- Slide Styles --- */
+  .slide-title {
+    font-size: clamp(28px, 4vw, 56px);
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
+    margin-bottom: 1.5vh;
+  }
+  .slide-subtitle {
+    font-size: clamp(16px, 1.8vw, 24px);
+    color: var(--text-secondary);
+    font-weight: 400;
+    margin-bottom: 4vh;
+    line-height: 1.4;
+  }
+
+  .label {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    padding: 4px 12px;
+    border-radius: 6px;
+    margin-bottom: 2vh;
+  }
+  .label-green { background: rgba(34,197,94,0.15); color: var(--accent-green); }
+  .label-blue { background: rgba(59,130,246,0.15); color: var(--accent-blue); }
+  .label-amber { background: rgba(245,158,11,0.15); color: var(--accent-amber); }
+  .label-purple { background: rgba(168,85,247,0.15); color: var(--accent-purple); }
+  .label-cyan { background: rgba(6,182,212,0.15); color: var(--accent-cyan); }
+  .label-red { background: rgba(239,68,68,0.15); color: var(--accent-red); }
+
+  /* Bento grid */
+  .bento {
+    display: grid;
+    gap: 16px;
+    flex: 1;
+    min-height: 0;
+  }
+  .bento-2x2 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+  .bento-3col { grid-template-columns: 1fr 1fr 1fr; }
+  .bento-2col { grid-template-columns: 1fr 1fr; }
+  .bento-4col { grid-template-columns: repeat(4, 1fr); }
+  .bento-span-2 { grid-column: span 2; }
+
+  .card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    transition: border-color 0.3s, transform 0.3s;
+    overflow: hidden;
+  }
+  .card:hover { border-color: var(--border-accent); transform: translateY(-2px); }
+
+  .card-title {
+    font-size: clamp(14px, 1.4vw, 20px);
+    font-weight: 700;
+    margin-bottom: 8px;
+    letter-spacing: -0.01em;
+  }
+  .card-body {
+    font-size: clamp(12px, 1.1vw, 15px);
+    color: var(--text-secondary);
+    line-height: 1.6;
+    flex: 1;
+  }
+
+  /* Tier visualization */
+  .tier-bar {
+    display: flex;
+    align-items: stretch;
+    border-radius: 12px;
+    overflow: hidden;
+    height: 56px;
+    margin: 12px 0;
+    border: 1px solid var(--border);
+  }
+  .tier-segment {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    transition: all 0.3s;
+    position: relative;
+  }
+  .tier-segment .tier-name { font-size: 10px; opacity: 0.7; margin-top: 2px; }
+  .tier-segment.active-tier { box-shadow: inset 0 0 20px rgba(255,255,255,0.1); }
+
+  /* Stat pill */
+  .stat {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 16px;
+  }
+  .stat-value {
+    font-size: clamp(28px, 3.5vw, 48px);
+    font-weight: 800;
+    font-family: 'JetBrains Mono', monospace;
+    letter-spacing: -0.03em;
+  }
+  .stat-label {
+    font-size: 12px;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    margin-top: 4px;
+  }
+
+  /* Test results */
+  .test-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .test-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: rgba(255,255,255,0.02);
+  }
+  .test-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .dot-pass { background: var(--accent-green); box-shadow: 0 0 8px rgba(34,197,94,0.4); }
+  .dot-pending { background: var(--text-muted); }
+
+  /* Flow diagram */
+  .flow {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0;
+    margin: 16px 0;
+  }
+  .flow-node {
+    padding: 14px 20px;
+    border-radius: 12px;
+    font-size: 14px;
+    font-weight: 600;
+    text-align: center;
+    min-width: 120px;
+  }
+  .flow-arrow {
+    font-size: 20px;
+    color: var(--text-muted);
+    padding: 0 6px;
+  }
+
+  /* Ring viz */
+  .rings-container {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    position: relative;
+  }
+  .ring-circle {
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: absolute;
+    border: 2px solid;
+    transition: all 0.3s;
+  }
+  .ring-label {
+    position: absolute;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  /* Mono code block */
+  .code-block {
+    background: rgba(0,0,0,0.3);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 20px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 13px;
+    line-height: 1.7;
+    color: var(--text-secondary);
+    overflow-x: auto;
+  }
+
+  /* Publication mapping */
+  .pub-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .pub-row:last-child { border-bottom: none; }
+  .pub-section { font-weight: 600; min-width: 120px; color: var(--text-primary); }
+  .pub-output { color: var(--text-secondary); flex: 1; }
+  .pub-status { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; }
+  .status-ready { background: rgba(34,197,94,0.15); color: var(--accent-green); }
+  .status-gap { background: rgba(245,158,11,0.15); color: var(--accent-amber); }
+
+  /* Hero glow */
+  .hero-glow {
+    position: absolute;
+    width: 500px;
+    height: 500px;
+    border-radius: 50%;
+    filter: blur(120px);
+    opacity: 0.12;
+    pointer-events: none;
+  }
+
+  /* Responsive */
+  @media (max-width: 900px) {
+    .bento-3col, .bento-4col { grid-template-columns: 1fr 1fr; }
+    .bento-span-2 { grid-column: span 1; }
+  }
+</style>
+</head>
+<body>
+
+<div class="progress-bar" id="progress"></div>
+
+<div class="deck" id="deck">
+
+  <!-- SLIDE 1: Title -->
+  <div class="slide active" data-slide="1">
+    <div class="hero-glow" style="background: var(--accent-green); top: -10%; right: -5%;"></div>
+    <div class="hero-glow" style="background: var(--accent-blue); bottom: -15%; left: -10%;"></div>
+    <div style="flex:1; display:flex; flex-direction:column; justify-content:center; max-width: 800px;">
+      <span class="label label-green">POPGEN Agent Skills</span>
+      <h1 class="slide-title" style="font-size: clamp(36px, 5vw, 72px);">Skill Architecture &amp;<br>Maturity Framework</h1>
+      <p class="slide-subtitle" style="max-width: 600px;">How we build, test, and evolve publication-quality population genetics skills — from prototype to peer-reviewed.</p>
+      <div style="display:flex; gap:24px; margin-top:3vh;">
+        <div class="stat">
+          <span class="stat-value" style="color:var(--accent-green);">5</span>
+          <span class="stat-label">Maturity Tiers</span>
+        </div>
+        <div class="stat">
+          <span class="stat-value" style="color:var(--accent-blue);">4</span>
+          <span class="stat-label">Test Layers</span>
+        </div>
+        <div class="stat">
+          <span class="stat-value" style="color:var(--accent-purple);">4</span>
+          <span class="stat-label">Adoption Rings</span>
+        </div>
+        <div class="stat">
+          <span class="stat-value" style="color:var(--accent-amber);">0</span>
+          <span class="stat-label">Drift Found</span>
+        </div>
+      </div>
+    </div>
+    <div style="position:absolute; bottom:4vh; left: 5vw; font-size:13px; color:var(--text-muted);">
+      Yang Lab &middot; UNL &middot; June 2026 &middot; DBTL Cycle 1
+    </div>
+  </div>
+
+  <!-- SLIDE 2: The Problem -->
+  <div class="slide" data-slide="2">
+    <span class="label label-red">The Problem</span>
+    <h2 class="slide-title">Skills work. But how good are they?</h2>
+    <p class="slide-subtitle">Without a quality framework, "it ran once on my data" is the only validation signal.</p>
+    <div class="bento bento-2x2" style="max-height: 60vh;">
+      <div class="card">
+        <div class="card-title" style="color:var(--accent-red);">No Maturity Lifecycle</div>
+        <div class="card-body">A skill either exists or doesn't. No progression from prototype to peer-reviewed. No gates, no checklists, no versioning.</div>
+      </div>
+      <div class="card">
+        <div class="card-title" style="color:var(--accent-amber);">Single-Dataset Testing</div>
+        <div class="card-body">Selection-scan tested on one maize dataset. No toy fixtures, no benchmark, no adversarial edge cases, no sorghum run.</div>
+      </div>
+      <div class="card">
+        <div class="card-title" style="color:var(--accent-purple);">No Adoption Path</div>
+        <div class="card-body">Skills are installed by copying directories. No feedback loop, no structured review, no expert validation process.</div>
+      </div>
+      <div class="card">
+        <div class="card-title" style="color:var(--accent-blue);">Not Paper-Ready</div>
+        <div class="card-body">Raw outputs exist but 7 publication gaps: no top-N tables, no cross-method overlap, no diversity plots, no version capture.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SLIDE 3: Three-Axis Architecture -->
+  <div class="slide" data-slide="3">
+    <span class="label label-green">Solution</span>
+    <h2 class="slide-title">Three-Axis Quality Architecture</h2>
+    <p class="slide-subtitle">Maturity tiers, test coverage, and adoption rings — working together.</p>
+    <div class="bento bento-3col" style="flex:1;">
+      <div class="card" style="border-color: rgba(34,197,94,0.3);">
+        <div style="font-size:32px; margin-bottom:12px;">📐</div>
+        <div class="card-title" style="color:var(--accent-green);">Axis 1: Maturity Ladder</div>
+        <div class="card-body">
+          <div style="margin-top:8px;">
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0;"><span style="color:var(--text-muted); font-family:'JetBrains Mono',monospace; font-size:12px;">T0</span> SKETCH</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0; color:var(--accent-green); font-weight:600;"><span style="font-family:'JetBrains Mono',monospace; font-size:12px;">T1</span> PROTOTYPE ←</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0;"><span style="color:var(--text-muted); font-family:'JetBrains Mono',monospace; font-size:12px;">T2</span> VALIDATED</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0;"><span style="color:var(--text-muted); font-family:'JetBrains Mono',monospace; font-size:12px;">T3</span> REVIEWED</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0;"><span style="color:var(--text-muted); font-family:'JetBrains Mono',monospace; font-size:12px;">T4</span> PUBLISHED</div>
+          </div>
+          <div style="margin-top:12px; font-size:12px; color:var(--text-muted);">Each tier has explicit gate requirements. Human approval mandatory.</div>
+        </div>
+      </div>
+      <div class="card" style="border-color: rgba(59,130,246,0.3);">
+        <div style="font-size:32px; margin-bottom:12px;">🧪</div>
+        <div class="card-title" style="color:var(--accent-blue);">Axis 2: Test Pyramid</div>
+        <div class="card-body">
+          <div style="margin-top:8px;">
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0; color:var(--accent-green); font-weight:600;"><span class="test-dot dot-pass"></span> TOY — &lt;60s, local Mac</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0;"><span class="test-dot dot-pending"></span> BENCHMARK — known-answer</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0;"><span class="test-dot dot-pending"></span> PRODUCTION — real HCC data</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0;"><span class="test-dot dot-pending"></span> ADVERSARIAL — edge cases</div>
+          </div>
+          <div style="margin-top:12px; font-size:12px; color:var(--text-muted);">Test layers gate tier promotion. T1 needs toy. T4 needs all four.</div>
+        </div>
+      </div>
+      <div class="card" style="border-color: rgba(168,85,247,0.3);">
+        <div style="font-size:32px; margin-bottom:12px;">🌐</div>
+        <div class="card-title" style="color:var(--accent-purple);">Axis 3: Adoption Rings</div>
+        <div class="card-body">
+          <div style="margin-top:8px;">
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0; color:var(--accent-green); font-weight:600;">R0 DEVELOPER ←</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0;">R1 LAB</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0;">R2 COLLABORATOR</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:6px 0;">R3 PUBLIC</div>
+          </div>
+          <div style="margin-top:12px; font-size:12px; color:var(--text-muted);">R3 requires domain expert sign-off + citable reference.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SLIDE 4: Current Maturity -->
+  <div class="slide" data-slide="4">
+    <span class="label label-amber">Current State</span>
+    <h2 class="slide-title">Selection Scan: T1 PROTOTYPE</h2>
+    <p class="slide-subtitle">Working pipeline, tested on maize — clear path to VALIDATED.</p>
+    <div class="tier-bar">
+      <div class="tier-segment" style="background:var(--bg-card); color:var(--text-muted);">T0<span class="tier-name">SKETCH</span></div>
+      <div class="tier-segment active-tier" style="background:rgba(34,197,94,0.2); color:var(--accent-green); border-left:2px solid var(--accent-green);">T1<span class="tier-name">PROTOTYPE</span></div>
+      <div class="tier-segment" style="background:var(--bg-card); color:var(--text-muted);">T2<span class="tier-name">VALIDATED</span></div>
+      <div class="tier-segment" style="background:var(--bg-card); color:var(--text-muted);">T3<span class="tier-name">REVIEWED</span></div>
+      <div class="tier-segment" style="background:var(--bg-card); color:var(--text-muted);">T4<span class="tier-name">PUBLISHED</span></div>
+    </div>
+    <div class="bento bento-2col" style="flex:1; margin-top: 16px;">
+      <div class="card">
+        <div class="card-title">Evidence for T1</div>
+        <div class="card-body">
+          <div style="margin-top:4px;">
+            <div style="display:flex; align-items:center; gap:8px; margin:4px 0;"><span class="test-dot dot-pass"></span> SKILL.md for Claude Code + Codex</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:4px 0;"><span class="test-dot dot-pass"></span> Python generator (880 lines, 10 Slurm scripts)</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:4px 0;"><span class="test-dot dot-pass"></span> End-to-end run on maize HapMap 3.2.1</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:4px 0;"><span class="test-dot dot-pass"></span> Checkpoint reporting validates dimensions</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:4px 0;"><span class="test-dot dot-pass"></span> Toy tests: 9/9 passing on Mac</div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Requirements for T2 VALIDATED</div>
+        <div class="card-body">
+          <div style="margin-top:4px;">
+            <div style="display:flex; align-items:center; gap:8px; margin:4px 0;"><span class="test-dot dot-pass"></span> Toy tests pass</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:4px 0;"><span class="test-dot dot-pending"></span> Benchmark tests pass</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:4px 0;"><span class="test-dot dot-pending"></span> Sorghum production run on HCC</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:4px 0;"><span class="test-dot dot-pending"></span> ≥2 lab members have run it</div>
+            <div style="display:flex; align-items:center; gap:8px; margin:4px 0;"><span class="test-dot dot-pending"></span> User guide with examples</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div style="margin-top:16px;">
+      <div class="card" style="flex-direction:row; align-items:center; gap:24px; padding:16px 24px;">
+        <div style="font-size:14px; font-weight:600;">Species Tested</div>
+        <div style="display:flex; gap:16px;">
+          <span style="display:flex; align-items:center; gap:6px;"><span class="test-dot dot-pass"></span><span style="font-size:13px;">Maize (Zea mays)</span></span>
+          <span style="display:flex; align-items:center; gap:6px;"><span class="test-dot dot-pending"></span><span style="font-size:13px; color:var(--text-muted);">Sorghum (pending)</span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SLIDE 5: Test Infrastructure -->
+  <div class="slide" data-slide="5">
+    <span class="label label-blue">Testing Infrastructure</span>
+    <h2 class="slide-title">Four-Layer Test Pyramid</h2>
+    <p class="slide-subtitle">From 60-second smoke tests to production-scale HCC runs.</p>
+    <div class="bento bento-4col" style="flex:1;">
+      <div class="card" style="border-color:rgba(34,197,94,0.4);">
+        <div style="text-align:center;">
+          <div style="font-size:28px; font-weight:800; color:var(--accent-green); font-family:'JetBrains Mono',monospace;">9/9</div>
+          <div style="font-size:11px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.1em; margin-top:4px;">Layer 1: Toy</div>
+        </div>
+        <div class="card-body" style="margin-top:12px; font-size:12px;">
+          Simulated VCF, 500 SNPs, 20 samples, 2 chromosomes. Runs in &lt;60s on Mac. No Slurm needed.
+        </div>
+        <div class="test-grid" style="grid-template-columns:1fr; margin-top:8px;">
+          <div class="test-item"><span class="test-dot dot-pass"></span>Generator runs</div>
+          <div class="test-item"><span class="test-dot dot-pass"></span>10 scripts created</div>
+          <div class="test-item"><span class="test-dot dot-pass"></span>Regions correct</div>
+          <div class="test-item"><span class="test-dot dot-pass"></span>Syntax valid</div>
+        </div>
+      </div>
+      <div class="card" style="border-color:rgba(59,130,246,0.2);">
+        <div style="text-align:center;">
+          <div style="font-size:28px; font-weight:800; color:var(--text-muted); font-family:'JetBrains Mono',monospace;">—</div>
+          <div style="font-size:11px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.1em; margin-top:4px;">Layer 2: Benchmark</div>
+        </div>
+        <div class="card-body" style="margin-top:12px; font-size:12px;">
+          Known-answer public datasets. Top 1% windows must overlap known selected regions. &lt;30min.
+        </div>
+        <div style="margin-top:auto; font-size:11px; color:var(--accent-amber);">Candidates: HapMap maize, Sorghum Association Panel</div>
+      </div>
+      <div class="card" style="border-color:rgba(168,85,247,0.2);">
+        <div style="text-align:center;">
+          <div style="font-size:28px; font-weight:800; color:var(--text-muted); font-family:'JetBrains Mono',monospace;">1</div>
+          <div style="font-size:11px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.1em; margin-top:4px;">Layer 3: Production</div>
+        </div>
+        <div class="card-body" style="margin-top:12px; font-size:12px;">
+          Real data on UNL HCC. Full Slurm pipeline with dependency chains. Hours of compute.
+        </div>
+        <div style="margin-top:auto; font-size:11px; color:var(--accent-amber);">Maize run exists (not formally recorded)</div>
+      </div>
+      <div class="card" style="border-color:rgba(239,68,68,0.2);">
+        <div style="text-align:center;">
+          <div style="font-size:28px; font-weight:800; color:var(--text-muted); font-family:'JetBrains Mono',monospace;">8</div>
+          <div style="font-size:11px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.1em; margin-top:4px;">Layer 4: Adversarial</div>
+        </div>
+        <div class="card-body" style="margin-top:12px; font-size:12px;">
+          Edge cases: empty VCF, mismatched IDs, wrong species, single-sample populations.
+        </div>
+        <div style="margin-top:auto; font-size:11px; color:var(--accent-amber);">8 cases documented, not yet automated</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SLIDE 6: DBTL Cycle -->
+  <div class="slide" data-slide="6">
+    <span class="label label-cyan">Process</span>
+    <h2 class="slide-title">DBTL Cycle: Design → Build → Test → Learn</h2>
+    <p class="slide-subtitle">Every skill evolves through structured cycles with human review gates.</p>
+    <div class="flow">
+      <div class="flow-node" style="background:rgba(168,85,247,0.15); color:var(--accent-purple); border:1px solid rgba(168,85,247,0.3);">Designer<br><span style="font-size:11px; font-weight:400;">Debate + Design</span></div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-node" style="background:rgba(59,130,246,0.15); color:var(--accent-blue); border:1px solid rgba(59,130,246,0.3);">Builder<br><span style="font-size:11px; font-weight:400;">Phased Impl.</span></div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-node" style="background:rgba(34,197,94,0.15); color:var(--accent-green); border:1px solid rgba(34,197,94,0.3);">Tester<br><span style="font-size:11px; font-weight:400;">Drift Detection</span></div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-node" style="background:rgba(245,158,11,0.15); color:var(--accent-amber); border:1px solid rgba(245,158,11,0.3);">Learner<br><span style="font-size:11px; font-weight:400;">Pattern Extraction</span></div>
+    </div>
+    <div class="bento bento-2col" style="flex:1; margin-top:16px;">
+      <div class="card">
+        <div class="card-title">Cycle 1 Results</div>
+        <div class="card-body">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
+            <div class="test-item"><span class="test-dot dot-pass"></span>4-position debate plan</div>
+            <div class="test-item"><span class="test-dot dot-pass"></span>6 human decisions</div>
+            <div class="test-item"><span class="test-dot dot-pass"></span>6-phase build</div>
+            <div class="test-item"><span class="test-dot dot-pass"></span>20+ files created</div>
+            <div class="test-item"><span class="test-dot dot-pass"></span>97/97 test assertions</div>
+            <div class="test-item"><span class="test-dot dot-pass"></span>Zero drift</div>
+            <div class="test-item"><span class="test-dot dot-pass"></span>3 KCs promoted</div>
+            <div class="test-item"><span class="test-dot dot-pass"></span>Next steps defined</div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Artifacts Per Stage</div>
+        <div class="card-body" style="font-family:'JetBrains Mono',monospace; font-size:12px; line-height:1.8; margin-top:8px;">
+          <span style="color:var(--accent-purple);">plan/design/</span> debate plan + design<br>
+          <span style="color:var(--accent-blue);">plan/build/</span>&nbsp; implementation plan<br>
+          <span style="color:var(--accent-green);">plan/test/</span>&nbsp;&nbsp; drift report<br>
+          <span style="color:var(--accent-amber);">plan/learn/</span>&nbsp; cycle review + KCs
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SLIDE 7: Publication Readiness -->
+  <div class="slide" data-slide="7">
+    <span class="label label-amber">Publication</span>
+    <h2 class="slide-title">Paper-Ready Output Mapping</h2>
+    <p class="slide-subtitle">What the selection-scan skill produces vs. what a paper needs.</p>
+    <div class="card" style="flex:1; overflow-y:auto;">
+      <div class="pub-row" style="border-bottom:2px solid var(--border); font-weight:600; color:var(--text-primary);">
+        <div class="pub-section">Paper Section</div>
+        <div class="pub-output">Skill Output</div>
+        <div class="pub-status" style="background:transparent; min-width:60px; text-align:center;">Status</div>
+      </div>
+      <div class="pub-row"><div class="pub-section">Methods</div><div class="pub-output">Sample sizes, scan parameters, LD, windows</div><div class="pub-status status-ready">Ready</div></div>
+      <div class="pub-row"><div class="pub-section">Methods</div><div class="pub-output">Software versions from Slurm modules</div><div class="pub-status status-gap">Partial</div></div>
+      <div class="pub-row"><div class="pub-section">Results</div><div class="pub-output">Fst Manhattan plot (fst_manhattan.png)</div><div class="pub-status status-ready">Ready</div></div>
+      <div class="pub-row"><div class="pub-section">Results</div><div class="pub-output">XP-CLR Manhattan plot (xpclr_manhattan.png)</div><div class="pub-status status-ready">Ready</div></div>
+      <div class="pub-row"><div class="pub-section">Results</div><div class="pub-output">Top-N candidate regions table</div><div class="pub-status status-gap">Gap</div></div>
+      <div class="pub-row"><div class="pub-section">Results</div><div class="pub-output">Cross-method overlap (Fst ∩ XP-CLR)</div><div class="pub-status status-gap">Gap</div></div>
+      <div class="pub-row"><div class="pub-section">Results</div><div class="pub-output">PCA plot</div><div class="pub-status status-gap">Gap</div></div>
+      <div class="pub-row"><div class="pub-section">Results</div><div class="pub-output">Nucleotide diversity (π) track</div><div class="pub-status status-gap">Gap</div></div>
+      <div class="pub-row"><div class="pub-section">Supplement</div><div class="pub-output">Full scan results + QC metrics</div><div class="pub-status status-ready">Ready</div></div>
+      <div class="pub-row"><div class="pub-section">Supplement</div><div class="pub-output">Per-chromosome summary table</div><div class="pub-status status-gap">Gap</div></div>
+    </div>
+    <div style="display:flex; gap:24px; margin-top:16px;">
+      <div class="stat"><span class="stat-value" style="color:var(--accent-green); font-size:36px;">4</span><span class="stat-label">Ready</span></div>
+      <div class="stat"><span class="stat-value" style="color:var(--accent-amber); font-size:36px;">1</span><span class="stat-label">Partial</span></div>
+      <div class="stat"><span class="stat-value" style="color:var(--accent-red); font-size:36px;">5</span><span class="stat-label">Gaps</span></div>
+    </div>
+  </div>
+
+  <!-- SLIDE 8: What's Next -->
+  <div class="slide" data-slide="8">
+    <span class="label label-green">Next Steps</span>
+    <h2 class="slide-title">Path Forward</h2>
+    <p class="slide-subtitle">Three priorities to advance the selection-scan skill toward VALIDATED.</p>
+    <div class="bento bento-3col" style="flex:1;">
+      <div class="card" style="border-color:rgba(34,197,94,0.3);">
+        <div style="font-size:11px; font-weight:700; color:var(--accent-green); letter-spacing:0.1em; text-transform:uppercase;">Priority 1</div>
+        <div class="card-title" style="margin-top:8px;">Sorghum Production Run</div>
+        <div class="card-body">
+          Run the selection-scan pipeline on a sorghum VCF on HCC. Record results in <code style="font-size:11px; color:var(--accent-cyan);">tests/production/run_records/</code>. Required for T2 (≥2 species).
+        </div>
+        <div style="margin-top:auto; padding-top:12px; font-size:12px; color:var(--text-muted);">Blocker: sorghum VCF + population lists needed</div>
+      </div>
+      <div class="card" style="border-color:rgba(59,130,246,0.3);">
+        <div style="font-size:11px; font-weight:700; color:var(--accent-blue); letter-spacing:0.1em; text-transform:uppercase;">Priority 2</div>
+        <div class="card-title" style="margin-top:8px;">Publication Gap Fixes</div>
+        <div class="card-body">
+          Address the 5 output gaps: top-N candidate table, cross-method overlap, π track plot, PCA plot, per-chromosome summary. Each is a DBTL cycle.
+        </div>
+        <div style="margin-top:auto; padding-top:12px; font-size:12px; color:var(--text-muted);">Designer debate → Builder implements → Tester validates</div>
+      </div>
+      <div class="card" style="border-color:rgba(168,85,247,0.3);">
+        <div style="font-size:11px; font-weight:700; color:var(--accent-purple); letter-spacing:0.1em; text-transform:uppercase;">Priority 3</div>
+        <div class="card-title" style="margin-top:8px;">Second Skill</div>
+        <div class="card-body">
+          Build skill #2 (LD decay? Population structure? GWAS?) using the maturity ladder and toy test patterns. Validates framework reusability.
+        </div>
+        <div style="margin-top:auto; padding-top:12px; font-size:12px; color:var(--text-muted);">Human decision: which analysis to tackle next?</div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px; flex-direction:row; align-items:center; gap:16px; padding:16px 24px; border-color:rgba(34,197,94,0.2);">
+      <div style="font-size:14px; font-weight:600; color:var(--accent-green);">Knowledge Promoted</div>
+      <div style="display:flex; gap:12px; font-size:13px; color:var(--text-secondary);">
+        <span>Maturity Ladder Pattern</span><span style="color:var(--text-muted);">·</span>
+        <span>Toy Test Fixture Pattern</span><span style="color:var(--text-muted);">·</span>
+        <span>Expert Review Checklist Pattern</span>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<div class="nav">
+  <button onclick="navigate(-1)">← Prev</button>
+  <span class="slide-counter" id="counter">1 / 8</span>
+  <button onclick="navigate(1)">Next →</button>
+</div>
+
+<script>
+  const slides = document.querySelectorAll('.slide');
+  const counter = document.getElementById('counter');
+  const progress = document.getElementById('progress');
+  let current = 0;
+
+  function show(idx) {
+    slides.forEach(s => s.classList.remove('active'));
+    slides[idx].classList.add('active');
+    counter.textContent = `${idx + 1} / ${slides.length}`;
+    progress.style.width = `${((idx + 1) / slides.length) * 100}%`;
+    current = idx;
+  }
+
+  function navigate(dir) {
+    const next = current + dir;
+    if (next >= 0 && next < slides.length) show(next);
+  }
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); navigate(1); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); navigate(-1); }
+    if (e.key === 'Home') { e.preventDefault(); show(0); }
+    if (e.key === 'End') { e.preventDefault(); show(slides.length - 1); }
+  });
+
+  show(0);
+</script>
+
+</body>
+</html>
