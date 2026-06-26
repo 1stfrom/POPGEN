@@ -60,11 +60,83 @@ def write_executable(path: Path, content: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+
+def parse_chromosomes(value: str | None) -> list[str]:
+    if not value:
+        return []
+    chroms: list[str] = []
+    for item in value.replace(",", " ").split():
+        if "-" in item:
+            left, right = item.split("-", 1)
+            if left.isdigit() and right.isdigit():
+                step = 1 if int(left) <= int(right) else -1
+                chroms.extend(str(i) for i in range(int(left), int(right) + step, step))
+            else:
+                chroms.append(item)
+        else:
+            chroms.append(item)
+    return chroms
+
+
+def chromosome_candidates_from_regions(path: str | None) -> list[str]:
+    if not path:
+        return []
+    source = Path(path)
+    if not source.exists():
+        return []
+    chroms: list[str] = []
+    seen: set[str] = set()
+    for line in source.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        chrom = stripped.split()[0]
+        if chrom.lower() in {"chr", "chrom", "chromosome"}:
+            continue
+        if chrom not in seen:
+            seen.add(chrom)
+            chroms.append(chrom)
+    return chroms
+
+
+def chromosome_candidates_from_length_file(path: str | None) -> list[str]:
+    if not path:
+        return []
+    source = Path(path)
+    if not source.exists():
+        return []
+    chroms: list[str] = []
+    seen: set[str] = set()
+    for line in source.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        chrom = stripped.split()[0]
+        if chrom.lower() in {"chr", "chrom", "chromosome"}:
+            continue
+        if chrom not in seen:
+            seen.add(chrom)
+            chroms.append(chrom)
+    return chroms
+
+
+def resolve_chromosomes(args: argparse.Namespace) -> list[str]:
+    chroms = parse_chromosomes(args.chromosomes)
+    if chroms:
+        return chroms
+    if args.chrom:
+        return [args.chrom]
+    chroms = chromosome_candidates_from_regions(args.regions_file)
+    if chroms:
+        return chroms
+    return chromosome_candidates_from_length_file(args.chr_len_file)
+
 def normalize_region_fields(parts: list[str]) -> tuple[str, str, str]:
     chrom = parts[0]
     start = parts[1] if len(parts) > 1 else "NA"
     stop = parts[2] if len(parts) > 2 else "NA"
     return chrom, start, stop
+
 
 
 def build_regions(args: argparse.Namespace, outdir: Path) -> tuple[Path, int]:
@@ -84,6 +156,8 @@ def build_regions(args: argparse.Namespace, outdir: Path) -> tuple[Path, int]:
                 continue
             regions.append(normalize_region_fields(parts))
     elif args.start and args.stop:
+        if not args.chrom:
+            raise SystemExit("--start/--stop region generation requires --chr")
         start = int(args.start)
         stop = int(args.stop)
         if stop < start:
@@ -99,13 +173,24 @@ def build_regions(args: argparse.Namespace, outdir: Path) -> tuple[Path, int]:
         else:
             regions.append((args.chrom, str(start), str(stop)))
     else:
-        regions.append((args.chrom, "NA", "NA"))
+        for chrom in args.xpclr_chromosomes:
+            regions.append((chrom, "NA", "NA"))
 
     if not regions:
         raise SystemExit("no XP-CLR regions were generated")
 
     region_path.write_text("".join(f"{chrom}\t{start}\t{stop}\n" for chrom, start, stop in regions), encoding="utf-8")
     return region_path, len(regions)
+
+
+def build_chromosome_file(args: argparse.Namespace, outdir: Path) -> tuple[Path, int]:
+    chrom_path = outdir / "xpclr_chromosomes.txt"
+    chroms = args.xpclr_chromosomes
+    if not chroms:
+        raise SystemExit("no XP-CLR chromosomes were resolved")
+    chrom_path.write_text("".join(f"{chrom}\n" for chrom in chroms), encoding="utf-8")
+    return chrom_path, len(chroms)
+
 
 
 def slurm_header(args: argparse.Namespace, job_name: str, array_count: int | None = None) -> str:
@@ -117,10 +202,17 @@ def slurm_header(args: argparse.Namespace, job_name: str, array_count: int | Non
         f"#SBATCH -J {job_name}",
         f"#SBATCH -t {args.time}",
         f"#SBATCH --ntasks={args.threads}",
+        f"#SBATCH --cpus-per-task={args.cpus_per_task}",
         f"#SBATCH --mem={args.mem}",
     ]
     if array_count is not None:
-        lines.append(f"#SBATCH --array=1-{array_count}%{args.array_concurrency}")
+        array_spec = f"1-{array_count}"
+        if args.array_concurrency:
+            array_spec += f"%{args.array_concurrency}"
+        lines.append(f"#SBATCH --array={array_spec}")
+    if args.mail_user:
+        lines.append(f"#SBATCH --mail-user={args.mail_user}")
+        lines.append(f"#SBATCH --mail-type={args.mail_type}")
     lines.extend(["", "set -euo pipefail", f"mkdir -p {args.logdir}", ""])
     return "\n".join(lines) + "\n"
 
@@ -135,6 +227,7 @@ def render_preflight(args: argparse.Namespace) -> str:
         POP_A="{args.pop_a}"
         POP_B="{args.pop_b}"
         REGIONS_FILE="{args.xpclr_regions_file}"
+        CHROM_FILE="{args.xpclr_chromosomes_file}"
         PREFIX="{args.prefix}"
         SCAN_CHR="{args.chrom or 'from_regions_file'}"
         SUMMARY="${{PREFIX}}.preflight_checkpoints.tsv"
@@ -151,6 +244,8 @@ def render_preflight(args: argparse.Namespace) -> str:
         if [[ -s "$BAM_LIST" ]]; then report "bam_count" "$(count_list "$BAM_LIST")"; else report "bam_count" "0"; fi
         report "xpclr_regions" "$REGIONS_FILE"
         report "xpclr_region_count" "$(count_list "$REGIONS_FILE")"
+        report "xpclr_chromosomes" "$CHROM_FILE"
+        report "xpclr_chromosome_count" "$(count_list "$CHROM_FILE")"
         report "xpclr_ld_cutoff" "{args.ld}"
         report "ld_decay_bp_used" "{args.ld_decay_bp if args.ld_decay_bp is not None else 'NA'}"
         report "window_selection" "{args.window_note}"
@@ -168,10 +263,13 @@ def render_preflight(args: argparse.Namespace) -> str:
           report "pop_a_samples_in_vcf" "$(comm -12 <(awk 'NF && $1 !~ /^#/ {{print $1}}' "$POP_A" | sort -u) <(sort -u "${{PREFIX}}.vcf.samples.txt") | wc -l | awk '{{print $1}}')"
           report "pop_b_samples_in_vcf" "$(comm -12 <(awk 'NF && $1 !~ /^#/ {{print $1}}' "$POP_B" | sort -u) <(sort -u "${{PREFIX}}.vcf.samples.txt") | wc -l | awk '{{print $1}}')"
           report "vcf_total_variant_records" "$(bcftools view -H "$VCF" | awk 'END {{print NR+0}}')"
-          if [[ "$SCAN_CHR" != "from_regions_file" ]]; then
-            report "vcf_records_on_scan_chr" "$(bcftools view -H "$VCF" | awk -v chr="$SCAN_CHR" '$1 == chr {{n++}} END {{print n+0}}')"
+          report "vcf_total_snp_records" "$(bcftools view -H -v snps "$VCF" | awk 'END {{print NR+0}}')"
+          if [[ -s "$CHROM_FILE" ]]; then
+            report "vcf_snp_records_on_scan_chromosomes" "$(awk 'NR == FNR {{chrom[$1]=1; next}} ($1 in chrom) {{n++}} END {{print n+0}}' "$CHROM_FILE" <(bcftools view -H -v snps "$VCF"))"
+          elif [[ "$SCAN_CHR" != "from_regions_file" ]]; then
+            report "vcf_snp_records_on_scan_chromosomes" "$(bcftools view -H -v snps "$VCF" | awk -v chr="$SCAN_CHR" '$1 == chr {{n++}} END {{print n+0}}')"
           else
-            report "vcf_records_on_scan_chr" "not_counted_regions_file"
+            report "vcf_snp_records_on_scan_chromosomes" "not_counted_regions_file"
           fi
         else
           report "vcf_status" "missing_or_empty:$VCF"
@@ -265,8 +363,61 @@ def render_vcf_stats(args: argparse.Namespace) -> str:
     )
 
 
+
 def render_xpclr_array(args: argparse.Namespace) -> str:
     xpclr_out_base = Path(args.xpclr_out or Path(args.outdir).resolve() / "xpclr_out" / f"{args.prefix}_xpclr")
+    if args.chr_len_file:
+        return slurm_header(args, f"{args.prefix}_xpclr", array_count=args.xpclr_chromosome_count) + dedent(
+            f"""\
+            module load {args.modules_xpclr}
+
+            CHR_LEN_FILE="{args.chr_len_file}"
+            VCF="{args.vcf}"
+            SAMPLES_A="{args.pop_a}"
+            SAMPLES_B="{args.pop_b}"
+            OUT_DIR="{xpclr_out_base.parent}"
+            CHROM_FILE="{args.xpclr_chromosomes_file}"
+
+            WIN_SIZE={args.xpclr_chunk_size}
+            XPCLR_SIZE={args.window}
+            XPCLR_STEP={args.step}
+            CHR=$(awk -v task="$SLURM_ARRAY_TASK_ID" 'NF && $1 !~ /^#/ {{i++; if (i == task) {{print $1; exit}}}}' "$CHROM_FILE")
+            if [[ -z "${{CHR:-}}" ]]; then
+              echo "No chromosome found for SLURM_ARRAY_TASK_ID=$SLURM_ARRAY_TASK_ID" >&2
+              exit 1
+            fi
+
+            mkdir -p "$OUT_DIR"
+            CHR_LEN=$(awk -v c="$CHR" '$1 == c {{print $2; exit}}' "$CHR_LEN_FILE")
+            if [[ -z "${{CHR_LEN:-}}" ]]; then
+              echo "Could not find chromosome length for chr=$CHR in $CHR_LEN_FILE" >&2
+              exit 1
+            fi
+
+            NUM_WIN=$(( (CHR_LEN + WIN_SIZE - 1) / WIN_SIZE ))
+            echo "Chr $CHR: length=$CHR_LEN bp -> $NUM_WIN windows of size $WIN_SIZE"
+
+            for (( i=0; i<NUM_WIN; i++ )); do
+              START=$(( i * WIN_SIZE + 1 ))
+              STOP=$(( START + WIN_SIZE - 1 ))
+              if (( STOP > CHR_LEN )); then
+                STOP=$CHR_LEN
+              fi
+
+              OUT_FILE="${{OUT_DIR}}/Chr${{CHR}}_start${{START}}_stop${{STOP}}.xpclr"
+              echo "  [$((i+1))/$NUM_WIN] start=$START stop=$STOP -> $OUT_FILE"
+              xpclr \\
+                --out "$OUT_FILE" \\
+                --input "$VCF" --format vcf \\
+                --samplesA "$SAMPLES_A" --samplesB "$SAMPLES_B" \\
+                --chr "$CHR" --ld {args.ld} \\
+                --start "$START" --stop "$STOP" \\
+                --maxsnps {args.max_snps} --minsnps {args.min_snps} \\
+                --size "$XPCLR_SIZE" --step "$XPCLR_STEP"
+            done
+            """
+        )
+
     return slurm_header(args, f"{args.prefix}_xpclr", array_count=args.xpclr_region_count) + dedent(
         f"""\
         module load {args.modules_xpclr}
@@ -309,39 +460,134 @@ def render_xpclr_array(args: argparse.Namespace) -> str:
     )
 
 
+def render_merge_xpclr(args: argparse.Namespace) -> str:
+    xpclr_out_base = Path(args.xpclr_out or Path(args.outdir).resolve() / "xpclr_out" / f"{args.prefix}_xpclr")
+    merged = Path(args.xpclr_merged or Path(args.outdir).resolve() / "merged_xpclr.txt")
+    return slurm_header(args, f"{args.prefix}_merge_xpclr") + dedent(
+        f"""\
+        XPCLR_DIR="{xpclr_out_base.parent}"
+        XPCLR_STEM="$(basename "{xpclr_out_base}")"
+        MERGED_XPCLR="{merged}"
+
+        mkdir -p "$(dirname "$MERGED_XPCLR")"
+        FIRST_FILE=$(find "$XPCLR_DIR" -maxdepth 1 -type f \\( -name 'Chr*_start*_stop*.xpclr' -o -name "${{XPCLR_STEM}}_*" \\) | sort -V | head -n 1)
+        if [[ -z "${{FIRST_FILE:-}}" ]]; then
+          echo "No XP-CLR window files found in $XPCLR_DIR" >&2
+          exit 1
+        fi
+
+        head -n 1 "$FIRST_FILE" > "$MERGED_XPCLR"
+        while IFS= read -r f; do
+          tail -n +2 "$f"
+        done < <(find "$XPCLR_DIR" -maxdepth 1 -type f \\( -name 'Chr*_start*_stop*.xpclr' -o -name "${{XPCLR_STEM}}_*" \\) | sort -V) >> "$MERGED_XPCLR"
+
+        echo "Merged XP-CLR windows into $MERGED_XPCLR"
+        """
+    )
+
+
+
 def render_plot_r(args: argparse.Namespace) -> str:
     fst_prefix = f"{args.prefix}_{Path(args.pop_a).stem}_vs_{Path(args.pop_b).stem}"
+    merged = Path(args.xpclr_merged or Path(args.outdir).resolve() / "merged_xpclr.txt")
+    chr_len = args.chr_len_file or "chr_length.txt"
     return dedent(
         f"""\
+        suppressPackageStartupMessages({{
+          library(dplyr)
+          library(ggplot2)
+        }})
+
         args <- commandArgs(trailingOnly = TRUE)
-        prefix <- ifelse(length(args) >= 1, args[[1]], "{args.prefix}")
-        fst_prefix <- ifelse(length(args) >= 2, args[[2]], "{fst_prefix}")
+        fst_file <- ifelse(length(args) >= 1, args[[1]], "{fst_prefix}.windowed.weir.fst")
+        xpclr_file <- ifelse(length(args) >= 2, args[[2]], "{merged}")
+        chr_len_file <- ifelse(length(args) >= 3, args[[3]], "{chr_len}")
 
-        theta_file <- paste0(prefix, ".thetasWindow{args.window}.pestPG")
-        if (file.exists(theta_file)) {{
-          d <- read.table(theta_file, header = TRUE)
-          if ("tP" %in% names(d) && "nSites" %in% names(d)) {{
-            png(paste0(prefix, "_pairwise_theta.png"), width = 1400, height = 700)
-            plot(d$WinCenter / 1e6, d$tP / d$nSites,
-                 xlab = "Window center (Mb)", ylab = "Pairwise theta per site",
-                 pch = 16, col = rgb(0.1, 0.35, 0.8, 0.55))
-            dev.off()
+        plot_fst <- function(fst_file, yvar = "WEIGHTED_FST") {{
+          if (!file.exists(fst_file)) {{
+            message("Fst file not found: ", fst_file)
+            return(invisible(NULL))
           }}
+          fst <- read.table(fst_file, header = TRUE, stringsAsFactors = FALSE)
+          if (!yvar %in% names(fst)) yvar <- "MEAN_FST"
+          if (!yvar %in% names(fst)) {{
+            message("No WEIGHTED_FST or MEAN_FST column in ", fst_file)
+            return(invisible(NULL))
+          }}
+          fst2 <- fst %>%
+            mutate(CHROM = as.integer(CHROM), BP = BIN_START + (BIN_END - BIN_START) / 2) %>%
+            filter(!is.na(.data[[yvar]]), N_VARIANTS > 0) %>%
+            arrange(CHROM, BP)
+          chr_info <- fst2 %>%
+            group_by(CHROM) %>%
+            summarize(chr_len = max(BP, na.rm = TRUE), .groups = "drop") %>%
+            arrange(CHROM) %>%
+            mutate(tot = cumsum(chr_len) - chr_len, center = tot + chr_len / 2)
+          fst2 <- fst2 %>%
+            left_join(dplyr::select(chr_info, CHROM, tot), by = "CHROM") %>%
+            mutate(BP_cum = BP + tot)
+          threshold <- quantile(fst2[[yvar]], probs = 0.99, na.rm = TRUE)
+          p <- ggplot(fst2, aes(x = BP_cum, y = .data[[yvar]])) +
+            geom_point(aes(color = factor(CHROM %% 2)), size = 0.3, alpha = 0.8) +
+            scale_color_manual(values = c("grey35", "skyblue3"), guide = "none") +
+            scale_x_continuous(breaks = chr_info$center, labels = chr_info$CHROM, expand = expansion(mult = c(0.01, 0.01))) +
+            geom_hline(yintercept = threshold, linetype = "dashed", color = "red") +
+            labs(x = "Chromosome", y = yvar, title = paste0("Manhattan plot of ", yvar)) +
+            theme_bw(base_size = 12) +
+            theme(panel.border = element_blank(), panel.grid.major.x = element_blank(), panel.grid.minor.x = element_blank(), plot.title = element_text(hjust = 0.5))
+          ggsave("fst_manhattan.png", p, width = 12, height = 4, dpi = 300)
+          print(p)
         }}
 
-        fst_file <- paste0(fst_prefix, ".windowed_fixed.fst")
-        if (file.exists(fst_file)) {{
-          fst <- read.table(fst_file, header = TRUE)
-          value_col <- grep("WEIGHTED_FST|MEAN_FST", names(fst), value = TRUE)[1]
-          pos_col <- grep("BIN_START|BIN_END", names(fst), value = TRUE)[1]
-          if (!is.na(value_col) && !is.na(pos_col)) {{
-            png(paste0(fst_prefix, "_fst.png"), width = 1400, height = 700)
-            plot(fst[[pos_col]] / 1e6, fst[[value_col]],
-                 xlab = "Position (Mb)", ylab = value_col,
-                 pch = 16, col = rgb(0.75, 0.15, 0.1, 0.55))
-            dev.off()
+        plot_xpclr <- function(xpclr_file, chr_len_file) {{
+          if (!file.exists(xpclr_file)) {{
+            message("Merged XP-CLR file not found: ", xpclr_file)
+            return(invisible(NULL))
           }}
+          if (!file.exists(chr_len_file)) {{
+            message("Chromosome length file not found: ", chr_len_file)
+            return(invisible(NULL))
+          }}
+          xp <- read.table(xpclr_file, header = TRUE, stringsAsFactors = FALSE)
+          names(xp) <- tolower(names(xp))
+          if (!all(c("chrom", "start", "stop") %in% names(xp))) {{
+            message("XP-CLR file must contain chrom/start/stop columns after merging")
+            return(invisible(NULL))
+          }}
+          score_col <- intersect(c("xpclr", "score", "xpclr_score"), names(xp))[1]
+          if (is.na(score_col)) {{
+            message("XP-CLR score column not found")
+            return(invisible(NULL))
+          }}
+          xp <- xp %>%
+            mutate(mid = (start + stop) / 2) %>%
+            filter(.data[[score_col]] > 0)
+          chr_len <- read.table(chr_len_file, header = TRUE, stringsAsFactors = FALSE)
+          names(chr_len) <- tolower(names(chr_len))
+          if (!"chrom" %in% names(chr_len)) names(chr_len)[1] <- "chrom"
+          if (!"length" %in% names(chr_len)) names(chr_len)[2] <- "length"
+          chr_len <- chr_len %>%
+            mutate(chrom = as.character(chrom)) %>%
+            arrange(as.integer(chrom)) %>%
+            mutate(offset = lag(cumsum(length), default = 0))
+          xp2 <- xp %>%
+            mutate(chrom = as.character(chrom)) %>%
+            left_join(chr_len, by = "chrom") %>%
+            mutate(global_pos = mid + offset)
+          thr_99 <- quantile(xp2[[score_col]], 0.99, na.rm = TRUE)
+          p <- ggplot(xp2, aes(x = global_pos, y = .data[[score_col]], color = chrom)) +
+            geom_point(alpha = 0.6, size = 0.8) +
+            geom_hline(yintercept = thr_99, linetype = "dashed", color = "black") +
+            scale_x_continuous(breaks = chr_len$offset + chr_len$length / 2, labels = chr_len$chrom) +
+            labs(x = "Chromosome", y = "XP-CLR score", title = "Genome-wide XP-CLR scan") +
+            theme_minimal() +
+            theme(legend.position = "none", panel.grid.minor = element_blank())
+          ggsave("xpclr_manhattan.png", p, width = 12, height = 4, dpi = 300)
+          print(p)
         }}
+
+        plot_fst(fst_file)
+        plot_xpclr(xpclr_file, chr_len_file)
         """
     )
 
@@ -349,6 +595,7 @@ def render_plot_r(args: argparse.Namespace) -> str:
 def render_report(args: argparse.Namespace) -> str:
     fst_prefix = f"{args.prefix}_{Path(args.pop_a).stem}_vs_{Path(args.pop_b).stem}"
     xpclr_base = Path(args.xpclr_out or Path(args.outdir).resolve() / "xpclr_out" / f"{args.prefix}_xpclr")
+    merged = Path(args.xpclr_merged or Path(args.outdir).resolve() / "merged_xpclr.txt")
     return slurm_header(args, f"{args.prefix}_report") + dedent(
         f"""\
         PREFIX="{args.prefix}"
@@ -356,12 +603,15 @@ def render_report(args: argparse.Namespace) -> str:
         FST_PREFIX="{fst_prefix}"
         XPCLR_BASE="{xpclr_base}"
         REGIONS_FILE="{args.xpclr_regions_file}"
+        CHROM_FILE="{args.xpclr_chromosomes_file}"
+        MERGED_XPCLR="{merged}"
         SUMMARY="${{PREFIX}}.selection_scan_checkpoints.tsv"
 
         report() {{ printf "%s\\t%s\\n" "$1" "$2" | tee -a "$SUMMARY"; }}
         printf "metric\\tvalue\\n" > "$SUMMARY"
 
         report "xpclr_region_count" "$(awk 'NF && $1 !~ /^#/ {{n++}} END {{print n+0}}' "$REGIONS_FILE")"
+        report "xpclr_chromosome_count" "$(awk 'NF && $1 !~ /^#/ {{n++}} END {{print n+0}}' "$CHROM_FILE")"
         report "xpclr_window_bp" "$WINDOW"
         report "xpclr_step_bp" "{args.step}"
         report "xpclr_ld_cutoff" "{args.ld}"
@@ -404,9 +654,15 @@ def render_report(args: argparse.Namespace) -> str:
         XPCLR_DIR="$(dirname "$XPCLR_BASE")"
         XPCLR_STEM="$(basename "$XPCLR_BASE")"
         if [[ -d "$XPCLR_DIR" ]]; then
-          report "xpclr_output_files" "$(find "$XPCLR_DIR" -type f -name "${{XPCLR_STEM}}_*" | wc -l | awk '{{print $1}}')"
+          report "xpclr_output_files" "$(find "$XPCLR_DIR" -type f \\( -name "${{XPCLR_STEM}}_*" -o -name 'Chr*_start*_stop*.xpclr' \\) | wc -l | awk '{{print $1}}')"
         else
           report "xpclr_output_files" "0"
+        fi
+        if [[ -s "$MERGED_XPCLR" ]]; then
+          report "xpclr_merged_file" "$MERGED_XPCLR"
+          report "xpclr_merged_windows" "$(tail -n +2 "$MERGED_XPCLR" | awk 'NF {{n++}} END {{print n+0}}')"
+        else
+          report "xpclr_merged_file" "missing:$MERGED_XPCLR"
         fi
         """
     )
@@ -434,6 +690,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--start", help="Optional XP-CLR start coordinate.")
     parser.add_argument("--stop", help="Optional XP-CLR stop coordinate.")
     parser.add_argument("--regions-file", help="Optional whitespace-delimited XP-CLR regions file: chr start stop.")
+
+    parser.add_argument("--chr-len-file", help="Chromosome length table with columns chromosome and length; enables chromosome-array XP-CLR window loops.")
+    parser.add_argument("--chromosomes", help="Chromosomes to scan, e.g. '1-10' or '1,2,3,10'. Used with --chr-len-file for chromosome arrays.")
+    parser.add_argument("--cpus-per-task", type=positive_int, default=2, help="Slurm CPUs per task.")
+    parser.add_argument("--mail-user", help="Optional Slurm mail user.")
+    parser.add_argument("--mail-type", default="ALL", help="Slurm mail type when --mail-user is set.")
+    parser.add_argument("--xpclr-merged", help="Merged XP-CLR output path for plotting. Defaults to <outdir>/merged_xpclr.txt.")
     parser.add_argument("--window", type=positive_int, help="Window size. Default is 25000 unless --auto-window is used.")
     parser.add_argument("--step", type=positive_int, help="Step size. Default is 5000 unless --auto-window is used.")
     parser.add_argument("--auto-window", action="store_true", help="Choose window/step from --ld-decay-bp.")
@@ -447,7 +710,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-snps", type=positive_int, default=200, help="XP-CLR max SNPs per window.")
     parser.add_argument("--min-snps", type=positive_int, default=200, help="XP-CLR min SNPs per window.")
     parser.add_argument("--xpclr-out", help="Full XP-CLR output base prefix. Array tasks append region labels.")
-    parser.add_argument("--xpclr-chunk-size", type=positive_int, default=5000000, help="Chunk size for generated XP-CLR array regions. Use 0 to keep one region.")
+    parser.add_argument("--xpclr-chunk-size", type=positive_int, default=7000000, help="Outer XP-CLR chromosome-window size for heavy scans, or chunk size for generated region arrays. Use 0 to keep one region.")
     parser.add_argument("--xpclr-chunk-overlap", type=nonnegative_int, help="Overlap between generated chunks. Default equals XP-CLR window size.")
     parser.add_argument("--array-concurrency", type=positive_int, default=8, help="Slurm array concurrency cap.")
     parser.add_argument("--min-mapq", type=positive_int, default=30, help="ANGSD minimum mapping quality.")
@@ -471,8 +734,8 @@ def validate_required_scan_inputs(args: argparse.Namespace) -> None:
         missing.append("--pop-a: genotype-ID file for comparison group A/object/target")
     if not args.pop_b:
         missing.append("--pop-b: genotype-ID file for comparison group B/reference/comparison")
-    if not args.chrom and not args.regions_file:
-        missing.append("--chr or --regions-file: chromosome information for the scan")
+    if not args.chrom and not args.regions_file and not args.chromosomes and not args.chr_len_file:
+        missing.append("--chr, --regions-file, --chromosomes, or --chr-len-file: chromosome information for the scan")
     if missing:
         raise SystemExit("Required selection-scan inputs missing:\n- " + "\n- ".join(missing))
 
@@ -480,6 +743,7 @@ def validate_required_scan_inputs(args: argparse.Namespace) -> None:
 def main() -> int:
     args = parse_args()
     validate_required_scan_inputs(args)
+    args.xpclr_chromosomes = resolve_chromosomes(args)
     if args.xpclr_chunk_size == 0:
         args.xpclr_chunk_size = None
     resolve_windowing(args)
@@ -489,8 +753,11 @@ def main() -> int:
     script_dir.mkdir(parents=True, exist_ok=True)
 
     region_path, region_count = build_regions(args, outdir)
+    chrom_path, chrom_count = build_chromosome_file(args, outdir)
     args.xpclr_regions_file = str(region_path)
     args.xpclr_region_count = region_count
+    args.xpclr_chromosomes_file = str(chrom_path)
+    args.xpclr_chromosome_count = chrom_count
 
     files = {
         "00_preflight_checkpoints.sh": render_preflight(args),
@@ -498,8 +765,9 @@ def main() -> int:
         "02_angsd_diversity_pca.sh": render_angsd(args),
         "03_vcf_stats.sh": render_vcf_stats(args),
         "04_xpclr_array.sh": render_xpclr_array(args),
-        "05_plot_selection_scan.R": render_plot_r(args),
-        "06_report_checkpoints.sh": render_report(args),
+        "05_merge_xpclr.sh": render_merge_xpclr(args),
+        "06_plot_selection_scan.R": render_plot_r(args),
+        "07_report_checkpoints.sh": render_report(args),
     }
 
     for filename, content in files.items():
@@ -513,6 +781,7 @@ def main() -> int:
 
     print(f"Wrote {len(files)} templates to {script_dir}")
     print(f"Wrote {region_count} XP-CLR regions to {region_path}")
+    print(f"Wrote {chrom_count} XP-CLR chromosomes to {chrom_path}")
     print(f"XP-CLR window={args.window}, step={args.step}, LD cutoff={args.ld}")
     print("Review paths, module names, sample lists, resources, checkpoints, and Slurm array limits before running.")
     return 0

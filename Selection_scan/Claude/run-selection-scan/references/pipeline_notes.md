@@ -4,16 +4,16 @@
 
 - BAM workflow: sorted, indexed BAM files; one path per line in a BAM list; reference FASTA; ANGSD and samtools available.
 - VCF workflow: genotype-called VCF or VCF.GZ; two comparison genotype-ID files with one ID per line; PLINK/vcftools/bcftools available.
-- XP-CLR workflow: VCF, samplesA object/target genotype-ID file, samplesB reference/comparison genotype-ID file, chromosome information through `--chr` or a region file, scan coordinates when needed, LD cutoff, and LD-decay distance when available.
+- XP-CLR workflow: VCF, samplesA object/target genotype-ID file, samplesB reference/comparison genotype-ID file, chromosome information through `--chr`, `--chromosomes`, a region file, or a chromosome-length table, scan coordinates when needed, LD cutoff, and LD-decay distance when available.
 
 ## Required Checkpoints
 
 Generate or request these checkpoints for every real scan:
 
-- Chromosome information used for the scan: `--chr` or a region file with chromosome values.
+- Chromosome information used for the scan: `--chr`, `--chromosomes` plus `--chr-len-file`, or a region file with chromosome values.
 - Group A genotype-ID count and group B genotype-ID count from the comparison list files.
 - Number of group A and B genotype IDs present in the VCF sample list.
-- Total SNP count in the VCF and SNP count on the required scan chromosome or regions.
+- Total SNP count in the VCF and SNP count on the requested scan chromosome set or regions.
 - BAM count from the BAM list when ANGSD is used.
 - Window size, step size, XP-CLR `--ld`, empirical LD-decay bp if used, min/max SNPs, chunk size, and Slurm array size/concurrency.
 - Mean pairwise theta per site and Watterson theta per site from ANGSD `.pestPG` output after theta calculation.
@@ -85,21 +85,54 @@ Use `--gzvcf` instead of `--vcf` with vcftools when the input is `.vcf.gz`.
 
 ### XP-CLR Slurm Array
 
-For heavy XP-CLR scans, generate a `xpclr_regions.tsv` file and submit an array job. Each row should contain `chr start stop`, using `NA` for start/stop only when scanning a whole chromosome in one task.
+For heavy XP-CLR scans, prefer the chromosome-length array pattern used on HCC: one Slurm array task per chromosome, chromosome lengths from a two-column table, and a loop over large outer windows inside each task. Use 7000000 bp as the default outer scan window from the prior workflow, unless LD/SNP-density checks justify a different value. XP-CLR scoring windows can remain `--size 25000 --step 5000`.
 
 ```bash
-#SBATCH --array=1-40%8
-REGION_LINE=$(awk -v task="$SLURM_ARRAY_TASK_ID" 'NF && $1 !~ /^#/ {i++; if (i == task) {print; exit}}' xpclr_regions.tsv)
-read -r REGION_CHR REGION_START REGION_STOP <<< "$REGION_LINE"
+#SBATCH --array=1-10
+CHR_LEN_FILE=../../data/chr_length_V5.txt
+VCF=../../data/SNP/hmp321_282_agpv5_maf005_miss03.vcf
+SAMPLES_A=../../data/filtered_temporal.txt
+SAMPLES_B=../../data/filtered_tropical.txt
+OUT_DIR=../../cache
+WIN_SIZE=7000000
+CHR=$SLURM_ARRAY_TASK_ID
+CHR_LEN=$(awk -v c=$CHR '$1 == c {print $2; exit}' "$CHR_LEN_FILE")
+NUM_WIN=$(( (CHR_LEN + WIN_SIZE - 1) / WIN_SIZE ))
 ```
 
-Build XP-CLR command arguments from each array row, and write each task to a unique output prefix such as `prefix_xpclr_chr_start_stop`.
+For each chromosome window, write a unique output file and run XP-CLR with the two genotype-ID files:
 
 ```bash
-xpclr --out /full/path/prefix_xpclr_10_98000000_102999999 --input input.vcf --format vcf --samplesA pop_a.txt --samplesB pop_b.txt --chr 10 --start 98000000 --stop 102999999 --ld 0.7 --maxsnps 200 --minsnps 200 --size 25000 --step 5000
+OUT_FILE=${OUT_DIR}/Chr${CHR}_start${START}_stop${STOP}.xpclr
+xpclr --out "$OUT_FILE" --input "$VCF" --format vcf --samplesA "$SAMPLES_A" --samplesB "$SAMPLES_B" --chr "$CHR" --ld 0.7 --start "$START" --stop "$STOP" --maxsnps 200 --minsnps 200 --size 25000 --step 5000
 ```
 
-SamplesA is the object/target population. SamplesB is the reference population.
+SamplesA is the object/target population. SamplesB is the reference population. For lighter targeted scans, a region-file array remains acceptable.
+
+### Merge XP-CLR Windows Before Plotting
+
+When XP-CLR is run by many chromosome windows, merge the output files before visualization:
+
+```bash
+head -n 1 $(ls Chr*_*.xpclr | sort -V | head -1) > ../merged_xpclr.txt
+for f in $(ls Chr*_*.xpclr | sort -V); do
+  tail -n +2 "$f"
+done >> ../merged_xpclr.txt
+```
+
+The bundled generator writes `05_merge_xpclr.sh` for this step.
+
+### Fst Scan Template
+
+The Fst scan should stay close to this vcftools pattern:
+
+```bash
+vcftools --vcf input.vcf --weir-fst-pop group_a.txt --weir-fst-pop group_b.txt --fst-window-size 25000 --fst-window-step 5000 --out groupA_vs_groupB
+```
+
+### Visualization Templates
+
+For Fst, use `WEIGHTED_FST` by default, compute midpoint positions from `BIN_START` and `BIN_END`, use cumulative chromosome offsets, and draw a 99th percentile threshold line. For XP-CLR, read the merged XP-CLR file, compute `mid = (start + stop) / 2`, join chromosome lengths, compute genome-wide positions, and draw a 99th percentile XP-CLR threshold line.
 
 ## QC and Interpretation
 
@@ -107,5 +140,5 @@ SamplesA is the object/target population. SamplesB is the reference population.
 - Check chromosome names match between reference, VCF, and requested `--chr`.
 - Use mapping quality and base quality filters for ANGSD; common teaching defaults are `-minMapQ 30` and `-minQ 20`.
 - Review missingness and MAF before interpreting Fst or XP-CLR peaks.
-- Report window size, step size, LD threshold, LD decay bp if used, min/max SNPs, population labels, array size, and whether SFS was folded.
+- Report outer XP-CLR chromosome-window size, XP-CLR score window size/step, LD threshold, LD decay bp if used, min/max SNPs, comparison labels, chromosome array size, and whether SFS was folded.
 - Preserve raw outputs alongside any post-processed files.
