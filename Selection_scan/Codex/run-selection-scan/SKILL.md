@@ -1,6 +1,6 @@
 ---
 name: run-selection-scan
-description: Build and run population-genetic selection scan workflows from BAM, FASTQ, or VCF inputs. Use when Codex needs to plan, generate scripts for, QC, troubleshoot, or interpret ANGSD nucleotide-diversity/theta/PCA runs, PLINK or vcftools population-statistic summaries, Weir-Cockerham Fst windows, LD-informed XP-CLR scans, Slurm-array XP-CLR jobs, checkpoint reports with theta/SNP/sample counts, or related selection-scan pipelines using population sample lists.
+description: Build and run population-genetic selection scan workflows from BAM, FASTQ, or VCF inputs. Use when Codex needs to plan, generate scripts for, QC, troubleshoot, or interpret ANGSD theta/pi/PCA runs, PLINK or vcftools summaries, Weir-Cockerham Fst windows, LD-informed XP-CLR scans, Slurm-array XP-CLR jobs, or checkpoint reports. Requires chromosome information and two comparison genotype-ID sets for selection scans.
 ---
 
 # Run Selection Scan
@@ -15,18 +15,18 @@ Collect or confirm these before generating commands:
 
 - Input mode: aligned BAM list, paired FASTQs plus reference, or VCF/VCF.GZ.
 - Reference FASTA path and whether `samtools faidx` and aligner indexes already exist.
-- Population sample lists: object/target population and reference/comparison population.
-- Scan region: chromosome, optional start/stop, window size, step size, or region/chunk file.
+- Required comparison groups: two genotype-ID list files, one for the object/target group and one for the reference/comparison group; use one genotype ID per line.
+- Required chromosome information: explicit chromosome name/ID through `--chr`, or a region/chunk file with a chromosome column. Optional start/stop, window size, and step size can refine the scan region.
 - LD information: empirical LD-decay distance in bp at the chosen r2 threshold when available, plus XP-CLR `--ld` pruning cutoff.
 - Cluster details: module names, Slurm project directory, threads, memory, wall time, array concurrency, and whether commands should be submitted or only written.
 
-Ask only for missing values that change commands materially. If LD decay is missing, either keep an explicit user-provided window or generate a small window-size sensitivity plan rather than pretending the XP-CLR `--ld` cutoff alone defines physical window length.
+Ask only for missing values that change commands materially. Do not generate final pipeline scripts until chromosome information and both comparison genotype-ID sets are provided. If LD decay is missing, either keep an explicit user-provided window or generate a small window-size sensitivity plan rather than pretending the XP-CLR `--ld` cutoff alone defines physical window length.
 
 ## Required Checkpoints
 
 Always report or generate scripts that report these checkpoints before interpretation:
 
-- Population sample counts: number of requested samples in population A and population B, and how many are present in the VCF sample list when a VCF is used.
+- Comparison genotype-ID counts: number of requested genotype IDs in group A and group B, and how many are present in the VCF sample list when a VCF is used.
 - SNP counts: total SNPs in the VCF, SNPs on the scan chromosome, and planned XP-CLR region count.
 - Diversity values: theta/pi summaries from ANGSD `.pestPG` windows, including mean pairwise theta per site and mean Watterson theta per site when available.
 - Scan parameters: LD decay value used for auto-windowing, XP-CLR `--ld`, window size, step size, min/max SNPs, chunk size, and array concurrency.

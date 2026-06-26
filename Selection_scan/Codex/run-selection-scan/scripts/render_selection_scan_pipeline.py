@@ -136,7 +136,7 @@ def render_preflight(args: argparse.Namespace) -> str:
         POP_B="{args.pop_b}"
         REGIONS_FILE="{args.xpclr_regions_file}"
         PREFIX="{args.prefix}"
-        SCAN_CHR="{args.chrom}"
+        SCAN_CHR="{args.chrom or 'from_regions_file'}"
         SUMMARY="${{PREFIX}}.preflight_checkpoints.tsv"
 
         report() {{ printf "%s\\t%s\\n" "$1" "$2" | tee -a "$SUMMARY"; }}
@@ -168,7 +168,11 @@ def render_preflight(args: argparse.Namespace) -> str:
           report "pop_a_samples_in_vcf" "$(comm -12 <(awk 'NF && $1 !~ /^#/ {{print $1}}' "$POP_A" | sort -u) <(sort -u "${{PREFIX}}.vcf.samples.txt") | wc -l | awk '{{print $1}}')"
           report "pop_b_samples_in_vcf" "$(comm -12 <(awk 'NF && $1 !~ /^#/ {{print $1}}' "$POP_B" | sort -u) <(sort -u "${{PREFIX}}.vcf.samples.txt") | wc -l | awk '{{print $1}}')"
           report "vcf_total_variant_records" "$(bcftools view -H "$VCF" | awk 'END {{print NR+0}}')"
-          report "vcf_records_on_scan_chr" "$(bcftools view -H "$VCF" | awk -v chr="$SCAN_CHR" '$1 == chr {{n++}} END {{print n+0}}')"
+          if [[ "$SCAN_CHR" != "from_regions_file" ]]; then
+            report "vcf_records_on_scan_chr" "$(bcftools view -H "$VCF" | awk -v chr="$SCAN_CHR" '$1 == chr {{n++}} END {{print n+0}}')"
+          else
+            report "vcf_records_on_scan_chr" "not_counted_regions_file"
+          fi
         else
           report "vcf_status" "missing_or_empty:$VCF"
         fi
@@ -424,9 +428,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--bam-outdir", default="bam", help="Output directory for prepared BAMs.")
     parser.add_argument("--bam-list", default="bam_list.txt", help="BAM list path.")
     parser.add_argument("--vcf", default="input.vcf", help="Input VCF path.")
-    parser.add_argument("--pop-a", default="pop_a.txt", help="Object/target population sample file.")
-    parser.add_argument("--pop-b", default="pop_b.txt", help="Reference/comparison population sample file.")
-    parser.add_argument("--chr", dest="chrom", default="1", help="Chromosome for XP-CLR.")
+    parser.add_argument("--pop-a", help="Required: object/target comparison group file with one genotype ID per line.")
+    parser.add_argument("--pop-b", help="Required: reference/comparison group file with one genotype ID per line.")
+    parser.add_argument("--chr", dest="chrom", help="Required unless --regions-file is supplied: chromosome name/ID for XP-CLR.")
     parser.add_argument("--start", help="Optional XP-CLR start coordinate.")
     parser.add_argument("--stop", help="Optional XP-CLR stop coordinate.")
     parser.add_argument("--regions-file", help="Optional whitespace-delimited XP-CLR regions file: chr start stop.")
@@ -461,8 +465,21 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def validate_required_scan_inputs(args: argparse.Namespace) -> None:
+    missing = []
+    if not args.pop_a:
+        missing.append("--pop-a: genotype-ID file for comparison group A/object/target")
+    if not args.pop_b:
+        missing.append("--pop-b: genotype-ID file for comparison group B/reference/comparison")
+    if not args.chrom and not args.regions_file:
+        missing.append("--chr or --regions-file: chromosome information for the scan")
+    if missing:
+        raise SystemExit("Required selection-scan inputs missing:\n- " + "\n- ".join(missing))
+
+
 def main() -> int:
     args = parse_args()
+    validate_required_scan_inputs(args)
     if args.xpclr_chunk_size == 0:
         args.xpclr_chunk_size = None
     resolve_windowing(args)

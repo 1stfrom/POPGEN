@@ -1,6 +1,6 @@
 ---
 name: run-selection-scan
-description: Build LD-aware population-genetic selection scan pipelines from BAM, FASTQ, or VCF inputs. Use when planning, generating, QCing, troubleshooting, or interpreting ANGSD theta/pi/PCA runs, PLINK or vcftools summaries, Weir-Cockerham Fst windows, Slurm-array XP-CLR scans, or checkpoint reports with sample/SNP/theta counts for two population sample lists.
+description: Build LD-aware population-genetic selection scan pipelines from BAM, FASTQ, or VCF inputs. Use when planning, generating, QCing, troubleshooting, or interpreting ANGSD theta/pi/PCA runs, PLINK or vcftools summaries, Weir-Cockerham Fst windows, Slurm-array XP-CLR scans, or checkpoint reports. Requires chromosome information and two comparison genotype-ID sets for selection scans.
 ---
 
 # Run Selection Scan
@@ -13,19 +13,19 @@ Collect or infer these before generating commands:
 
 - Input mode: aligned BAM list, paired FASTQs plus reference, or VCF/VCF.GZ.
 - Reference FASTA path and whether `samtools faidx` and aligner indexes already exist.
-- Population sample lists for population A/object/target and population B/reference/comparison.
-- Scan chromosome and optional start/stop, or a region/chunk file.
+- Required comparison groups: two genotype-ID list files for group A/object/target and group B/reference/comparison; use one genotype ID per line.
+- Required chromosome information: explicit chromosome name/ID, or a region/chunk file with a chromosome column. Optional start/stop values can refine the scan region.
 - Empirical LD-decay distance in bp at the chosen r2 threshold when available, plus XP-CLR `--ld` pruning cutoff.
 - Slurm settings: workdir, modules, threads, memory, wall time, chunk size, and array concurrency.
 
-If LD decay is missing, use an explicit user-provided window or propose a small window-size sensitivity plan. Do not treat XP-CLR `--ld` as a physical distance.
+Do not generate final pipeline scripts until chromosome information and both comparison genotype-ID sets are provided. If LD decay is missing, use an explicit user-provided window or propose a small window-size sensitivity plan. Do not treat XP-CLR `--ld` as a physical distance.
 
 ## Required Checkpoints
 
 Always report or generate scripts that report:
 
-- Population A and B sample counts from the sample-list files.
-- Number of population A and B samples present in the VCF sample list when a VCF is used.
+- Group A and group B genotype-ID counts from the comparison list files.
+- Number of group A and group B genotype IDs present in the VCF sample list when a VCF is used.
 - Total VCF SNP/variant count, scan-chromosome count, and planned XP-CLR region count.
 - Mean pairwise theta per site and mean Watterson theta per site from ANGSD `.pestPG` windows when available.
 - LD decay value used for auto-windowing, XP-CLR `--ld`, window size, step size, min/max SNPs, chunk size, and Slurm array concurrency.

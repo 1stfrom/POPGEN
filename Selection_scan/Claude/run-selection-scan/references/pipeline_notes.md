@@ -3,21 +3,22 @@
 ## Inputs
 
 - BAM workflow: sorted, indexed BAM files; one path per line in a BAM list; reference FASTA; ANGSD and samtools available.
-- VCF workflow: genotype-called VCF or VCF.GZ; population sample files with one sample ID per line; PLINK/vcftools/bcftools available.
-- XP-CLR workflow: VCF, samplesA object population, samplesB reference population, chromosome, scan region or region file, LD cutoff, and LD-decay distance when available.
+- VCF workflow: genotype-called VCF or VCF.GZ; two comparison genotype-ID files with one ID per line; PLINK/vcftools/bcftools available.
+- XP-CLR workflow: VCF, samplesA object/target genotype-ID file, samplesB reference/comparison genotype-ID file, chromosome information through `--chr` or a region file, scan coordinates when needed, LD cutoff, and LD-decay distance when available.
 
 ## Required Checkpoints
 
 Generate or request these checkpoints for every real scan:
 
-- Population A sample count and population B sample count from the sample-list files.
-- Number of population A and B samples present in the VCF sample list.
-- Total SNP count in the VCF and SNP count on the scan chromosome or regions.
+- Chromosome information used for the scan: `--chr` or a region file with chromosome values.
+- Group A genotype-ID count and group B genotype-ID count from the comparison list files.
+- Number of group A and B genotype IDs present in the VCF sample list.
+- Total SNP count in the VCF and SNP count on the required scan chromosome or regions.
 - BAM count from the BAM list when ANGSD is used.
 - Window size, step size, XP-CLR `--ld`, empirical LD-decay bp if used, min/max SNPs, chunk size, and Slurm array size/concurrency.
 - Mean pairwise theta per site and Watterson theta per site from ANGSD `.pestPG` output after theta calculation.
 
-Use raw and post-processed outputs together in reports. Do not replace raw Fst, theta, or XP-CLR files with summarized files.
+Do not proceed to final script generation without chromosome information and two comparison genotype-ID sets. Use raw and post-processed outputs together in reports. Do not replace raw Fst, theta, or XP-CLR files with summarized files.
 
 ## LD-Informed XP-CLR Windows
 
