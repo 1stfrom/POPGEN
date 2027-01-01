@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "greenagent_version": "0.7.2",
+  "initialized_at": "2026-06-26T16:45:13.715Z",
+  "created_roots": [
+    ".greenagent",
+    "local-review"
+  ],
+  "invariant": "Deleting GreenAgent operational directories must not invalidate the research project.",
+  "product_mode": "vscode-multi-agent-harness-dbtl-contracts"
+}

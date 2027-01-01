@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "active": [
+    {
+      "id": "skill-maturity-ladder-pattern",
+      "path": ".greenagent/knowledge/methods/skill-maturity-ladder-pattern.md",
+      "domain": "skill lifecycle",
+      "status": "approved",
+      "evidence_level": "moderate — 1 cycle, zero drift",
+      "last_reviewed": "2026-06-26",
+      "review_status": "approved by human"
+    },
+    {
+      "id": "toy-test-fixture-pattern-for-research-skills",
+      "path": ".greenagent/knowledge/methods/toy-test-fixture-pattern-for-research-skills.md",
+      "domain": "skill testing",
+      "status": "approved",
+      "evidence_level": "moderate — 9/9 tests, clean-state verified",
+      "last_reviewed": "2026-06-26",
+      "review_status": "approved by human"
+    },
+    {
+      "id": "domain-expert-review-checklist-pattern",
+      "path": ".greenagent/knowledge/methods/domain-expert-review-checklist-pattern.md",
+      "domain": "skill review",
+      "status": "approved",
+      "evidence_level": "moderate — checklist validated by Tester, not yet by domain expert",
+      "last_reviewed": "2026-06-26",
+      "review_status": "approved by human"
+    }
+  ],
+  "candidates": [],
+  "durable_research_knowledge_location": "project-workspace"
+}
